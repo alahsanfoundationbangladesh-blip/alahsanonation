@@ -50,6 +50,14 @@ const Navbar = () => {
       </li>
       <li>
         <NavLink
+          to="/executive-members"
+          className={({ isActive }) => (isActive ? activeStyle : "")}
+        >
+          নির্বাহী সদস্য
+        </NavLink>
+      </li>
+      <li>
+        <NavLink
           to="/contact"
           className={({ isActive }) => (isActive ? activeStyle : "")}
         >

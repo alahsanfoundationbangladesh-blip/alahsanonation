@@ -4,6 +4,7 @@ import toast from "react-hot-toast";
 import { AuthContext } from "../context/AuthProvider";
 import { DEFAULT_BRANDING, DEFAULT_TEAM, STORAGE_KEYS, useBranding } from "../context/BrandingContext";
 import { isTextScreenshotData } from "../utils/textFormatters";
+import ExecutiveAdmin from "../components/executive/ExecutiveAdmin";
 
 import { API_BASE as API } from "../utils/apiConfig";
 const tabs = [
@@ -19,6 +20,7 @@ const tabs = [
   ["campaigns", "১০. কার্যক্রম ও ছবি"],
   ["donations", "১১. অনুদান যাচাই"],
   ["expenses", "১২. আয়-ব্যয় হিসাব"],
+  ["executive", "১৩. নির্বাহী সদস্য ব্যবস্থাপনা"],
 ];
 const money = (amount) => `৳${Number(amount || 0).toLocaleString("bn-BD")}`;
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
@@ -1620,6 +1622,8 @@ const AdminSettings = () => {
               </div>
             </div>
           )}
+          {section === "executive" && <ExecutiveAdmin adminUser={user} />}
+
         </section>
       </div>
     </main>

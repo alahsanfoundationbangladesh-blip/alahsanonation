@@ -12,6 +12,7 @@ import {
   dbGetExpenses,
   dbInsertExpense,
 } from "./supabase.js";
+import { handleExecutiveRequest } from "./executive.js";
 
 export const ADMIN_EMAILS = [
   "alahsanfoundationbangladesh@gmail.com",
@@ -51,9 +52,32 @@ const validImage = (value) => {
 function createToken(payload) {
   const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
   const body = Buffer.from(JSON.stringify({ ...payload, exp: Math.floor(Date.now() / 1000) + 30 * 24 * 3600 })).toString("base64url");
-  const secret = process.env.ADMIN_SECRET_KEY || "ahf-secret-key-2026";
-  const signature = crypto.createHmac("sha256", secret).update(`${header}.${body}`).digest("base64url");
+  const signature = crypto.createHmac("sha256", adminTokenSecret()).update(`${header}.${body}`).digest("base64url");
   return `${header}.${body}.${signature}`;
+}
+
+// Signing secret for internal login tokens. Prefer ADMIN_SECRET_KEY; otherwise derive one from the
+// server-only service role key so the secret is never a value published in the repository.
+function adminTokenSecret() {
+  if (process.env.ADMIN_SECRET_KEY) return process.env.ADMIN_SECRET_KEY;
+  if (process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    return crypto.createHmac("sha256", process.env.SUPABASE_SERVICE_ROLE_KEY).update("ahf-admin-token-v1").digest("hex");
+  }
+  return "ahf-secret-key-2026";
+}
+
+function verifySignedToken(token) {
+  const parts = String(token || "").split(".");
+  if (parts.length !== 3) return null;
+  const expected = crypto.createHmac("sha256", adminTokenSecret()).update(`${parts[0]}.${parts[1]}`).digest("base64url");
+  const a = Buffer.from(parts[2]);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    return JSON.parse(Buffer.from(parts[1], "base64url").toString());
+  } catch {
+    return null;
+  }
 }
 
 async function verifyAdmin(authHeader, adminEmailHeader, clientUser) {
@@ -82,11 +106,10 @@ async function verifyAdmin(authHeader, adminEmailHeader, clientUser) {
       }
     }
 
-    // Check signed internal JWT
+    // Check signed internal JWT (signature must match; unsigned or forged tokens are rejected)
     try {
-      const parts = token.split(".");
-      if (parts.length === 3) {
-        const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString());
+      const payload = verifySignedToken(token);
+      if (payload) {
         if (payload?.exp && payload.exp * 1000 < Date.now()) {
           return { ok: false, error: "সেশনের মেয়াদ শেষ হয়েছে। আবার লগইন করুন।" };
         }
@@ -234,6 +257,20 @@ export async function handleApiRequest(req, res, context) {
   }
 
   const useSupabase = isSupabaseConfigured();
+
+  // Executive Member Management System (separate module, service-role only)
+  if (typeof action === "string" && action.startsWith("exec-")) {
+    const forwarded = String(getHeader("x-forwarded-for") || "").split(",")[0].trim();
+    return handleExecutiveRequest({
+      action,
+      method,
+      parseBody,
+      getHeader,
+      send,
+      ip: forwarded || getHeader("x-real-ip") || getHeader("x-nf-client-connection-ip") || "",
+      verifyAdmin: () => verifyAdmin(getHeader("authorization"), getHeader("x-admin-email"), context?.clientContext?.user),
+    });
+  }
 
   try {    // 0. Auth Login (POST)
     // 0. Public Auth Config (GET)
@@ -396,6 +433,12 @@ export async function handleApiRequest(req, res, context) {
       }
 
       const hash = crypto.createHash("sha256").update(password).digest("hex");
+
+      if (isAdminEmail(email)) {
+        // Only a signed-in administrator may change the admin password.
+        const auth = await verifyAdmin(getHeader("authorization"), getHeader("x-admin-email"), context?.clientContext?.user);
+        if (!auth.ok) return send({ error: "অ্যাডমিন পাসওয়ার্ড পরিবর্তন করতে আগে অ্যাডমিন হিসেবে লগইন করুন।" }, 401);
+      }
 
       if (email === ADMIN_EMAIL.toLowerCase()) {
         if (useSupabase) {
