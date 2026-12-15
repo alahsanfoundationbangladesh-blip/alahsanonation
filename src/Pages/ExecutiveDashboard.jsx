@@ -4,13 +4,14 @@ import { Helmet } from "react-helmet";
 import toast from "react-hot-toast";
 import { useNavigate } from "react-router-dom";
 import {
-  FiBell, FiCheckSquare, FiClipboard, FiDollarSign, FiFileText, FiHome, FiLock, FiLogOut, FiMapPin,
-  FiMessageCircle, FiMessageSquare, FiPaperclip, FiPhone, FiRefreshCw, FiSend, FiUser,
+  FiAtSign, FiBell, FiCalendar, FiCheckSquare, FiClipboard, FiClock, FiDollarSign, FiFileText, FiHome, FiLock, FiLogOut, FiMapPin,
+  FiMessageCircle, FiMessageSquare, FiPaperclip, FiPhone, FiRefreshCw, FiSend, FiUser, FiUsers, FiXCircle,
 } from "react-icons/fi";
 import { useBranding } from "../context/BrandingContext";
+import { KindChip } from "../components/executive/AdminComms";
 import { executiveApi, fileToAttachment, getExecutiveSession, saveExecutiveSession } from "../utils/executiveApi";
 import {
-  ADVICE_KIND, Attachments, Badge, EmptyState, MemberAvatar, NOTICE_CATEGORY, PRIORITY, REVIEW_STATUS, TASK_STATUS,
+  ADVICE_KIND, Attachments, Badge, EmptyState, MESSAGE_KIND, MemberAvatar, NOTICE_CATEGORY, PRIORITY, REVIEW_STATUS, TASK_STATUS,
   bnNumber, formatDate, inputClass, labelClass, primaryButton, secondaryButton,
 } from "../components/executive/ui";
 
@@ -125,6 +126,16 @@ const ExecutiveDashboard = () => {
   const unread = useMemo(() => (data?.messages || []).filter((m) => m.sender_type === "admin" && !m.read_at).length, [data]);
   const newTasks = useMemo(() => (data?.tasks || []).filter((t) => ["assigned", "returned"].includes(t.status)).length, [data]);
   const openAdvice = useMemo(() => (data?.adviceRequests || []).filter((r) => r.status === "open").length, [data]);
+  const newNotices = useMemo(() => {
+    const seen = data?.member?.noticesSeenAt ? Date.parse(data.member.noticesSeenAt) : 0;
+    return (data?.notices || []).filter((n) => Date.parse(n.created_at) > seen).length;
+  }, [data]);
+
+  useEffect(() => {
+    if (tab === "notices" && newNotices > 0 && session?.token) {
+      executiveApi.member(session.token, { op: "mark-notices-seen" }).then(load).catch(() => {});
+    }
+  }, [tab, newNotices, session, load]);
 
   useEffect(() => {
     if (tab === "messages" && unread > 0 && session?.token) {
@@ -148,12 +159,13 @@ const ExecutiveDashboard = () => {
 
   const tabs = [
     ["overview", "ড্যাশবোর্ড", FiHome, 0],
-    ["notices", "নোটিশ বোর্ড", FiBell, 0],
+    ["notices", "নোটিশ বোর্ড", FiBell, newNotices],
     ["advice", "পরামর্শ ও মতামত", FiMessageSquare, openAdvice],
     ["tasks", "আমার কাজ", FiCheckSquare, newTasks],
     ["reports", "রিপোর্ট", FiFileText, 0],
     ["messages", "যোগাযোগ", FiMessageCircle, unread],
     ...(member.permissions?.includes("finance_propose") ? [["finance", "আর্থিক প্রস্তাব", FiDollarSign, 0]] : []),
+    ["history", "আমার কার্যক্রমের ইতিহাস", FiClock, 0],
     ["security", "পাসওয়ার্ড", FiLock, 0],
   ];
 
@@ -167,7 +179,7 @@ const ExecutiveDashboard = () => {
           <div className="flex items-center gap-4">
             <MemberAvatar member={member} size="h-16 w-16 sm:h-20 sm:w-20" text="text-2xl" />
             <div>
-              <p className="text-sm text-white/80">নির্বাহী সদস্য · ক্রমিক #{bnNumber(member.serialNo)}</p>
+              <p className="text-sm text-white/80">নির্বাহী সদস্য · ক্রমিক #{bnNumber(member.serialNo)} · <span className="font-mono">@{member.username}</span></p>
               <h1 className="text-2xl font-bold sm:text-3xl">{member.fullName}</h1>
               {member.designation ? <p className="mt-0.5 font-semibold text-white/90">{member.designation}</p> : null}
             </div>
@@ -191,14 +203,15 @@ const ExecutiveDashboard = () => {
         </nav>
 
         <section className="min-w-0">
-          {tab === "overview" ? <Overview data={data} setTab={setTab} counts={{ unread, newTasks, openAdvice }} /> : null}
+          {tab === "overview" ? <Overview data={data} setTab={setTab} counts={{ unread, newTasks, openAdvice, newNotices }} /> : null}
           {tab === "notices" ? <Notices notices={data.notices} /> : null}
           {tab === "advice" ? <Advice data={data} act={act} busy={busy} /> : null}
           {tab === "tasks" ? <Tasks tasks={data.tasks} act={act} busy={busy} /> : null}
           {tab === "reports" ? <Reports reports={data.reports} act={act} busy={busy} /> : null}
           {tab === "messages" ? <Messages messages={data.messages} tasks={data.tasks} act={act} busy={busy} /> : null}
           {tab === "finance" ? <Finance requests={data.financialRequests} act={act} busy={busy} /> : null}
-          {tab === "security" ? <Security act={act} busy={busy} /> : null}
+          {tab === "history" ? <History data={data} /> : null}
+          {tab === "security" ? <Security act={act} busy={busy} member={member} /> : null}
         </section>
       </div>
     </main>
@@ -211,9 +224,11 @@ function Overview({ data, setTab, counts }) {
     ["নতুন / ফেরত কাজ", counts.newTasks, "tasks", FiCheckSquare],
     ["অপঠিত বার্তা", counts.unread, "messages", FiMessageCircle],
     ["খোলা পরামর্শ আহ্বান", counts.openAdvice, "advice", FiMessageSquare],
-    ["নোটিশ", data.notices.length, "notices", FiBell],
+    ["নতুন নোটিশ", counts.newNotices, "notices", FiBell],
   ];
   const latest = data.notices.slice(0, 3);
+  const instructions = data.messages.filter((x) => x.sender_type === "admin" && ["notice", "announcement", "reminder", "task"].includes(x.kind)).slice(-4).reverse();
+  const active = data.tasks.filter((t) => ["accepted", "in_progress", "returned", "submitted"].includes(t.status));
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
@@ -233,8 +248,14 @@ function Overview({ data, setTab, counts }) {
             [FiClipboard, "ক্রমিক নম্বর", bnNumber(m.serialNo)],
             [FiUser, "পিতার নাম", m.fatherName],
             [FiPhone, "মোবাইল নম্বর", m.mobile],
+            [FiAtSign, "Username", `@${m.username}`],
             [FiMapPin, "এলাকা", m.area],
+            [FiMapPin, "ঠিকানা", m.address || "—"],
             [FiClipboard, "পদবি", m.designation || "এখনও নির্ধারিত হয়নি"],
+            [FiUsers, "কমিটি", m.committee || "—"],
+            [FiCalendar, "মেয়াদ", m.termLabel || "—"],
+            [FiCalendar, "সদস্যপদ শুরু", formatDate(m.memberSince)],
+            [FiClock, "সর্বশেষ লগইন", formatDate(m.lastLoginAt, true) || "—"],
           ].map(([Icon, label, value]) => (
             <div key={label} className="flex gap-3 rounded-xl bg-gray-50 p-3">
               <Icon className="mt-0.5 shrink-0 text-gray-400" aria-hidden="true" />
@@ -244,6 +265,42 @@ function Overview({ data, setTab, counts }) {
         </dl>
         <p className="mt-4 text-xs text-gray-500">প্রোফাইলের তথ্য বা ছবি পরিবর্তনের প্রয়োজন হলে অ্যাডমিনকে জানান।</p>
       </Card>
+      <div className="grid gap-6 xl:grid-cols-2">
+        <Card>
+          <div className="flex items-center justify-between">
+            <h2 className="text-lg font-bold text-gray-800">অ্যাডমিনের নির্দেশনা ও ঘোষণা</h2>
+            <button type="button" onClick={() => setTab("messages")} className="text-sm font-semibold text-primary hover:underline">সব দেখুন</button>
+          </div>
+          {instructions.length ? (
+            <ul className="mt-3 space-y-3">
+              {instructions.map((x) => (
+                <li key={x.id} className={`rounded-xl p-3 ${x.important ? "bg-amber-50" : "bg-gray-50"}`}>
+                  <div className="flex flex-wrap items-center gap-2"><KindChip kind={x.kind} /><span className="text-xs text-gray-500">{formatDate(x.created_at, true)}</span>{!x.read_at ? <span className="h-2 w-2 rounded-full bg-rose-500" aria-label="অপঠিত" /> : null}</div>
+                  {x.subject ? <p className="mt-1 font-semibold text-gray-800">{x.subject}</p> : null}
+                  <p className="line-clamp-2 text-sm text-gray-700">{x.body}</p>
+                </li>
+              ))}
+            </ul>
+          ) : <p className="mt-3 text-sm text-gray-500">এখনও কোনো নির্দেশনা নেই।</p>}
+        </Card>
+        <Card>
+          <div className="flex items-center justify-between">
+            <h2 className="text-lg font-bold text-gray-800">চলমান দায়িত্ব</h2>
+            <button type="button" onClick={() => setTab("tasks")} className="text-sm font-semibold text-primary hover:underline">সব কাজ</button>
+          </div>
+          {active.length ? (
+            <ul className="mt-3 space-y-3">
+              {active.slice(0, 4).map((a) => (
+                <li key={a.id}>
+                  <div className="flex items-center justify-between gap-2"><p className="truncate font-semibold text-gray-800">{a.task?.title}</p><Badge map={TASK_STATUS} value={a.status} /></div>
+                  <div className="mt-1.5 h-1.5 rounded-full bg-gray-100"><div className="h-1.5 rounded-full bg-primary" style={{ width: `${a.progress}%` }} /></div>
+                  {a.task?.due_date ? <p className="mt-1 text-xs text-gray-500">শেষ তারিখ: {formatDate(a.task.due_date)}</p> : null}
+                </li>
+              ))}
+            </ul>
+          ) : <p className="mt-3 text-sm text-gray-500">এই মুহূর্তে কোনো চলমান কাজ নেই।</p>}
+        </Card>
+      </div>
       <Card>
         <div className="flex items-center justify-between">
           <h2 className="text-lg font-bold text-gray-800">সাম্প্রতিক নোটিশ</h2>
@@ -373,6 +430,8 @@ function TaskCard({ assignment, act, busy }) {
   const [form, setForm] = useState({ progress: assignment.progress || 0, note: "", complete: false });
   const [files, setFiles] = useState([]);
   const canUpdate = ["accepted", "in_progress", "returned"].includes(assignment.status);
+  const [declining, setDeclining] = useState(false);
+  const [reason, setReason] = useState("");
   return (
     <Card>
       <div className="flex flex-wrap items-center gap-2">
@@ -389,8 +448,21 @@ function TaskCard({ assignment, act, busy }) {
       {assignment.admin_note ? <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900"><span className="font-semibold">অ্যাডমিনের মন্তব্য:</span> {assignment.admin_note}</p> : null}
       <div className="mt-4 flex flex-wrap gap-2">
         {assignment.status === "assigned" ? <button type="button" disabled={busy} onClick={() => act({ op: "task-accept", assignmentId: assignment.id })} className={primaryButton}>কাজটি গ্রহণ করুন</button> : null}
+        {assignment.status === "assigned" ? <button type="button" disabled={busy} onClick={() => setDeclining((d) => !d)} className={`${secondaryButton} text-rose-700`}><FiXCircle aria-hidden="true" /> প্রত্যাখ্যান</button> : null}
         {canUpdate ? <button type="button" onClick={() => setOpen((o) => !o)} className={secondaryButton}>{open ? "ফর্ম বন্ধ করুন" : "অগ্রগতি / রিপোর্ট দিন"}</button> : null}
       </div>
+      {declining && assignment.status === "assigned" ? (
+        <form className="mt-4 space-y-3 rounded-xl bg-rose-50 p-4" onSubmit={async (e) => { e.preventDefault(); if (await act({ op: "task-decline", assignmentId: assignment.id, reason })) setDeclining(false); }}>
+          <label className={labelClass}>কেন কাজটি নিতে পারছেন না? (অ্যাডমিন দেখবেন)
+            <textarea rows="2" value={reason} onChange={(e) => setReason(e.target.value)} required className={inputClass} />
+          </label>
+          <div className="flex gap-2">
+            <button type="submit" disabled={busy} className={`${primaryButton} bg-rose-600`}>প্রত্যাখ্যান নিশ্চিত করুন</button>
+            <button type="button" onClick={() => setDeclining(false)} className={secondaryButton}>বাতিল</button>
+          </div>
+        </form>
+      ) : null}
+      {assignment.status === "declined" && assignment.decline_reason ? <p className="mt-3 rounded-lg bg-gray-50 px-3 py-2 text-sm text-gray-700"><span className="font-semibold">প্রত্যাখ্যানের কারণ:</span> {assignment.decline_reason}</p> : null}
       {open && canUpdate ? (
         <form className="mt-4 space-y-3 rounded-xl bg-gray-50 p-4" onSubmit={async (e) => {
           e.preventDefault();
@@ -434,7 +506,7 @@ function TaskCard({ assignment, act, busy }) {
 function Tasks({ tasks, act, busy }) {
   return (
     <div>
-      <SectionTitle title="আমার কাজ" text="অ্যাডমিনের দেওয়া কাজ গ্রহণ করুন, অগ্রগতি জানান এবং প্রমাণসহ রিপোর্ট দিন" />
+      <SectionTitle title="আমার কাজ" text="অ্যাডমিনের দেওয়া কাজ গ্রহণ বা প্রত্যাখ্যান করুন, অগ্রগতি জানান এবং প্রমাণসহ রিপোর্ট দিন" />
       {tasks.length ? <div className="space-y-4">{tasks.map((a) => <TaskCard key={a.id} assignment={a} act={act} busy={busy} />)}</div>
         : <EmptyState icon={FiCheckSquare} title="এখনও কোনো কাজ দেওয়া হয়নি" />}
     </div>
@@ -483,10 +555,10 @@ function Reports({ reports, act, busy }) {
 }
 
 function Messages({ messages, tasks, act, busy }) {
-  const [form, setForm] = useState({ body: "", taskId: "", important: false });
+  const [form, setForm] = useState({ body: "", taskId: "", important: false, kind: "general", subject: "" });
   return (
     <div>
-      <SectionTitle title="অ্যাডমিনের সঙ্গে যোগাযোগ" text="গুরুত্বপূর্ণ বার্তা ও কাজ সম্পর্কিত আলোচনা" />
+      <SectionTitle title="অ্যাডমিনের সঙ্গে যোগাযোগ" text="নোটিফিকেশন, নির্দেশনা, পরামর্শ, অভিযোগ ও কাজ সম্পর্কিত আলোচনা" />
       <Card>
         <div className="max-h-[480px] space-y-3 overflow-y-auto pr-1">
           {messages.length ? messages.map((m) => {
@@ -495,7 +567,7 @@ function Messages({ messages, tasks, act, busy }) {
             return (
               <div key={m.id} className={`flex ${mine ? "justify-end" : "justify-start"}`}>
                 <div className={`max-w-[85%] rounded-2xl px-4 py-3 ${mine ? "bg-primary text-white" : "bg-gray-100 text-gray-800"} ${m.important ? "ring-2 ring-amber-400" : ""}`}>
-                  <p className={`text-xs ${mine ? "text-white/80" : "text-gray-500"}`}>{mine ? "আপনি" : "অ্যাডমিন"} · {formatDate(m.created_at, true)}{m.important ? " · গুরুত্বপূর্ণ" : ""}</p>
+                  <p className={`text-xs ${mine ? "text-white/80" : "text-gray-500"}`}>{mine ? "আপনি" : "অ্যাডমিন"} · {formatDate(m.created_at, true)}{m.important ? " · গুরুত্বপূর্ণ" : ""} {m.kind && m.kind !== "general" && m.kind !== "personal" ? <KindChip kind={m.kind} /> : null}</p>
                   {m.subject ? <p className="mt-1 font-semibold">{m.subject}</p> : null}
                   {task ? <p className={`mt-1 text-xs ${mine ? "text-white/80" : "text-gray-500"}`}>কাজ: {task.title}</p> : null}
                   <p className="mt-1 whitespace-pre-line text-sm">{m.body}</p>
@@ -504,7 +576,13 @@ function Messages({ messages, tasks, act, busy }) {
             );
           }) : <p className="py-6 text-center text-sm text-gray-500">এখনও কোনো বার্তা নেই। নিচে লিখে অ্যাডমিনকে বার্তা পাঠান।</p>}
         </div>
-        <form className="mt-4 space-y-3 border-t border-gray-100 pt-4" onSubmit={(e) => { e.preventDefault(); act({ op: "send-message", ...form }, { reset: () => setForm({ body: "", taskId: "", important: false }) }); }}>
+        <form className="mt-4 space-y-3 border-t border-gray-100 pt-4" onSubmit={(e) => { e.preventDefault(); act({ op: "send-message", ...form }, { reset: () => setForm({ body: "", taskId: "", important: false, kind: "general", subject: "" }) }); }}>
+          <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="বার্তার ধরন">
+            {["general", "suggestion", "complaint"].map((k) => (
+              <button key={k} type="button" role="radio" aria-checked={form.kind === k} onClick={() => setForm({ ...form, kind: k })} className={`rounded-full px-3.5 py-1.5 text-sm font-semibold ${form.kind === k ? "bg-primary text-white" : "bg-gray-100 text-gray-700 hover:bg-gray-200"}`}>{MESSAGE_KIND[k]}</button>
+            ))}
+          </div>
+          {form.kind !== "general" ? <input value={form.subject} onChange={(e) => setForm({ ...form, subject: e.target.value })} placeholder="বিষয়" className={inputClass} aria-label="বিষয়" /> : null}
           {tasks.length ? (
             <select value={form.taskId} onChange={(e) => setForm({ ...form, taskId: e.target.value })} className={inputClass} aria-label="সংশ্লিষ্ট কাজ">
               <option value="">সাধারণ বার্তা</option>
@@ -554,15 +632,16 @@ function Finance({ requests, act, busy }) {
   );
 }
 
-function Security({ act, busy }) {
+function Security({ act, busy, member }) {
   const [form, setForm] = useState({ currentPassword: "", newPassword: "", confirmPassword: "" });
   return (
     <div>
       <SectionTitle title="পাসওয়ার্ড পরিবর্তন" text="পাসওয়ার্ড পরিবর্তনের পর অন্য সব ডিভাইস থেকে স্বয়ংক্রিয়ভাবে লগআউট হবে।" />
       <Card className="max-w-lg">
+        <p className="mb-4 text-sm text-gray-600">Username: <span className="font-mono font-semibold text-gray-800">@{member.username}</span>{member.passwordChangedAt ? ` · সর্বশেষ পরিবর্তন: ${formatDate(member.passwordChangedAt, true)}` : ""}</p>
         <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); act({ op: "change-password", ...form }, { reset: () => setForm({ currentPassword: "", newPassword: "", confirmPassword: "" }) }); }}>
           <label className={labelClass}>বর্তমান পাসওয়ার্ড<input type="password" autoComplete="current-password" value={form.currentPassword} onChange={(e) => setForm({ ...form, currentPassword: e.target.value })} required className={inputClass} /></label>
-          <label className={labelClass}>নতুন পাসওয়ার্ড<input type="password" autoComplete="new-password" value={form.newPassword} onChange={(e) => setForm({ ...form, newPassword: e.target.value })} required className={inputClass} /></label>
+          <label className={labelClass}>নতুন পাসওয়ার্ড<input type="password" autoComplete="new-password" value={form.newPassword} onChange={(e) => setForm({ ...form, newPassword: e.target.value })} required className={inputClass} /><span className="mt-1 block text-xs font-normal text-gray-500">কমপক্ষে ৮ অক্ষর, অন্তত একটি অক্ষর ও একটি সংখ্যা।</span></label>
           <label className={labelClass}>নতুন পাসওয়ার্ড আবার লিখুন<input type="password" autoComplete="new-password" value={form.confirmPassword} onChange={(e) => setForm({ ...form, confirmPassword: e.target.value })} required className={inputClass} /></label>
           <button type="submit" disabled={busy} className={primaryButton}><FiLock aria-hidden="true" /> পরিবর্তন করুন</button>
         </form>
@@ -572,3 +651,36 @@ function Security({ act, busy }) {
 }
 
 export default ExecutiveDashboard;
+
+function History({ data }) {
+  const events = [];
+  for (const a of data.tasks) {
+    for (const u of a.updates || []) events.push({ at: u.created_at, icon: FiCheckSquare, title: u.author_type === "admin" ? `অ্যাডমিনের মন্তব্য — ${a.task?.title}` : `অগ্রগতি — ${a.task?.title}`, text: u.note, extra: u.progress != null ? `${bnNumber(u.progress)}%` : "", files: u.attachments });
+    if (a.status === "completed") events.push({ at: a.completed_at || a.updated_at, icon: FiCheckSquare, title: `কাজ সম্পন্ন — ${a.task?.title}`, text: "" });
+    if (a.status === "declined") events.push({ at: a.updated_at, icon: FiXCircle, title: `কাজ প্রত্যাখ্যান — ${a.task?.title}`, text: a.decline_reason });
+  }
+  for (const r of data.reports) events.push({ at: r.created_at, icon: FiFileText, title: `রিপোর্ট জমা — ${r.title}`, text: r.body, extra: REVIEW_STATUS[r.status]?.label, files: r.attachments });
+  for (const r of data.myResponses || []) events.push({ at: r.created_at, icon: FiMessageSquare, title: `${ADVICE_KIND[r.kind] || "মতামত"} জমা${r.title ? ` — ${r.title}` : ""}`, text: r.body, extra: REVIEW_STATUS[r.status]?.label });
+  for (const m of data.messages.filter((x) => x.sender_type === "member")) events.push({ at: m.created_at, icon: FiMessageCircle, title: `${MESSAGE_KIND[m.kind] || "বার্তা"} পাঠানো`, text: m.body });
+  events.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  return (
+    <div>
+      <SectionTitle title="আমার কার্যক্রমের ইতিহাস" text="আপনার কাজ, রিপোর্ট, মতামত ও বার্তার পূর্ণ ইতিহাস" />
+      {events.length ? (
+        <Card>
+          <ol className="relative space-y-5 border-l-2 border-gray-100 pl-6">
+            {events.map((e, i) => (
+              <li key={`${e.at}-${i}`} className="relative">
+                <span className="absolute -left-[34px] flex h-6 w-6 items-center justify-center rounded-full bg-primary text-white"><e.icon className="h-3 w-3" aria-hidden="true" /></span>
+                <p className="text-xs text-gray-500">{formatDate(e.at, true)}{e.extra ? ` · ${e.extra}` : ""}</p>
+                <p className="font-semibold text-gray-800">{e.title}</p>
+                {e.text ? <p className="line-clamp-3 whitespace-pre-line text-sm text-gray-700">{e.text}</p> : null}
+                <Attachments files={e.files} />
+              </li>
+            ))}
+          </ol>
+        </Card>
+      ) : <EmptyState icon={FiClock} title="এখনও কোনো কার্যক্রম নেই" text="কাজের অগ্রগতি, রিপোর্ট বা মতামত জমা দিলে এখানে দেখা যাবে।" />}
+    </div>
+  );
+}

@@ -11,10 +11,13 @@
     "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {
+    "@fontsource/noto-sans-bengali": "^5.3.0",
     "@netlify/blobs": "^11.1.11",
     "@netlify/identity": "^2.0.1",
     "@supabase/supabase-js": "^2.119.2",
     "aos": "^2.3.4",
+    "html-to-image": "^1.11.13",
+    "jspdf": "^3.0.4",
     "localforage": "^1.10.0",
     "match-sorter": "^8.0.0",
     "react": "^18.3.1",
@@ -24,8 +27,10 @@
     "react-icons": "^5.3.0",
     "react-router-dom": "^6.28.0",
     "react-snowfall": "^2.1.1",
+    "recharts": "^2.15.4",
     "sort-by": "^1.2.0",
-    "swiper": "^11.1.15"
+    "swiper": "^11.1.15",
+    "write-excel-file": "^2.3.10"
   },
   "devDependencies": {
     "@eslint/js": "^9.13.0",

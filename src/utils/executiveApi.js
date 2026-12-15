@@ -50,10 +50,8 @@ async function request(action, { method = "GET", body, token, adminUser } = {}) 
 
 export const executiveApi = {
   publicMembers: () => request("exec-public-members"),
-  verifyMobile: (mobile) => request("exec-verify-mobile", { method: "POST", body: { mobile } }),
-  verifyIdentity: (payload) => request("exec-verify-identity", { method: "POST", body: payload }),
-  completeSetup: (payload) => request("exec-complete-setup", { method: "POST", body: payload }),
-  login: (mobile, password) => request("exec-login", { method: "POST", body: { mobile, password } }),
+  login: (username, password) => request("exec-login", { method: "POST", body: { username, password } }),
+  firstPassword: (payload) => request("exec-first-password", { method: "POST", body: payload }),
   me: (token) => request("exec-me", { token }),
   member: (token, payload) => request("exec-member", { method: "POST", token, body: payload }),
   adminData: (adminUser) => request("exec-admin-data", { adminUser }),

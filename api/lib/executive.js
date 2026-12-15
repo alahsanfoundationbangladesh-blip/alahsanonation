@@ -3,19 +3,15 @@
 // The browser never talks to executive_* tables directly.
 import crypto from "crypto";
 import { createClient } from "@supabase/supabase-js";
-import { dbGetSetting, dbSetSetting } from "./supabase.js";
 import {
   MEMBER_PERMISSIONS,
-  activationCodeMatches,
-  generateActivationCode,
+  generateTempPassword,
   getExecutiveSecret,
-  hashActivationCode,
   hashPassword,
-  identityMatches,
-  maskMobile,
   normalizeMobile,
+  normalizeUsername,
   parseDataUrl,
-  passwordProblem,
+  passwordProblemFor,
   safeFileName,
   signToken,
   verifyPassword,
@@ -25,26 +21,31 @@ import {
 const FILE_BUCKET = "executive-files";
 const PHOTO_BUCKET = "executive-photos";
 const SESSION_TTL = 7 * 24 * 3600;
-const STEP_TTL = 15 * 60;
-const CODE_TTL_DAYS = 7;
+const PASSWORD_CHANGE_TTL = 15 * 60;
+const TEMP_PASSWORD_DAYS = 7;
 const MAX_FAILED = 5;
 const LOCK_MINUTES = 30;
 
-const STATUSES = ["pending_verification", "pending_approval", "approved", "rejected", "suspended"];
+const STATUSES = ["active", "inactive", "suspended"];
+const ADMIN_MESSAGE_KINDS = ["personal", "announcement", "notice", "task", "reminder"];
+const MEMBER_MESSAGE_KINDS = ["general", "suggestion", "complaint"];
 const NOTICE_CATEGORIES = ["notice", "announcement", "instruction", "meeting", "internal"];
 const PHOTO_TYPES = new Map([["image/png", "png"], ["image/jpeg", "jpg"], ["image/webp", "webp"]]);
 
-const MEMBER_PUBLIC_FIELDS = "id, serial_no, full_name, father_name, area, photo_url, designation";
-const MEMBER_ADMIN_FIELDS = "id, serial_no, full_name, father_name, area, mobile, photo_url, designation, show_in_directory, login_enabled, status, permissions, password_hash, password_reset_required, activation_code_hash, activation_code_expires_at, verified_with_code, verification_started_at, submitted_at, failed_attempts, locked_until, session_version, approved_at, approved_by, rejected_at, rejected_by, rejection_reason, suspended_at, suspended_by, last_login_at, extra, created_by, created_at, updated_at";
+const MEMBER_PUBLIC_FIELDS = "id, serial_no, full_name, father_name, area, photo_url, designation, committee, term_label, full_name_en, father_name_en, designation_en, area_en";
+const MEMBER_ADMIN_FIELDS = "id, serial_no, username, full_name, father_name, area, address, mobile, photo_url, designation, committee, term_label, full_name_en, father_name_en, designation_en, area_en, show_in_directory, login_enabled, status, permissions, password_hash, must_change_password, temp_password_expires_at, password_changed_at, failed_attempts, locked_until, session_version, suspended_at, suspended_by, last_login_at, notices_seen_at, extra, created_by, created_at, updated_at";
 
 let dbClient = null;
+// Tests inject an in-memory client; production always uses the service-role client below.
+export function setExecutiveDbForTests(client) {
+  dbClient = client;
+}
 export function getExecutiveDb() {
+  if (dbClient) return dbClient;
   const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key) return null;
-  if (!dbClient) {
-    dbClient = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
-  }
+  dbClient = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
   return dbClient;
 }
 
@@ -65,7 +66,13 @@ const nowIso = () => new Date().toISOString();
 function must(result, message = "ডাটাবেজে কাজটি সম্পন্ন করা যায়নি।") {
   if (result.error) {
     console.error("[Executive DB]", result.error.message || result.error);
-    if (result.error.code === "23505") throw new ApiError(409, "এই তথ্য দিয়ে আগে থেকেই একটি রেকর্ড আছে (মোবাইল নম্বর বা ক্রমিক নম্বর একই হতে পারে)।");
+    if (result.error.code === "23505") {
+      const detail = `${result.error.message || ""} ${result.error.details || ""}`;
+      if (/username/i.test(detail)) throw new ApiError(409, "এই Username আগে থেকেই আরেকজন সদস্যের আছে। অন্য একটি Username দিন।");
+      if (/mobile/i.test(detail)) throw new ApiError(409, "এই মোবাইল নম্বর আগে থেকেই আরেকজন সদস্যের আছে।");
+      if (/serial/i.test(detail)) throw new ApiError(409, "এই ক্রমিক নম্বর আগে থেকেই ব্যবহৃত।");
+      throw new ApiError(409, "এই তথ্য দিয়ে আগে থেকেই একটি রেকর্ড আছে।");
+    }
     if (result.error.code === "42P01" || /schema cache|does not exist/i.test(result.error.message || "")) {
       throw new ApiError(503, "নির্বাহী সদস্য ব্যবস্থার ডাটাবেজ টেবিল এখনও তৈরি হয়নি। Supabase-এ migration চালান।", "migration_missing");
     }
@@ -84,27 +91,38 @@ function publicMember(m) {
     area: m.area,
     photoUrl: m.photo_url || "",
     designation: m.designation || "",
+    committee: m.committee || "",
+    termLabel: m.term_label || "",
+    fullNameEn: m.full_name_en || "",
+    fatherNameEn: m.father_name_en || "",
+    designationEn: m.designation_en || "",
+    areaEn: m.area_en || "",
   };
 }
 
 function profileMember(m) {
   return {
     ...publicMember(m),
+    username: m.username,
     mobile: m.mobile,
+    address: m.address || "",
     status: m.status,
     permissions: m.permissions || [],
-    approvedAt: m.approved_at,
+    memberSince: m.created_at,
     lastLoginAt: m.last_login_at,
+    passwordChangedAt: m.password_changed_at,
+    noticesSeenAt: m.notices_seen_at,
   };
 }
 
 function adminMember(m) {
-  const { password_hash: passwordHash, activation_code_hash: codeHash, ...rest } = m;
+  const { password_hash: passwordHash, ...rest } = m;
   delete rest.session_version;
   return {
     ...rest,
     has_password: Boolean(passwordHash),
-    activation_code_active: Boolean(codeHash && m.activation_code_expires_at && Date.parse(m.activation_code_expires_at) > Date.now()),
+    first_login_pending: Boolean(m.must_change_password),
+    temp_password_expired: Boolean(m.must_change_password && m.temp_password_expires_at && Date.parse(m.temp_password_expires_at) < Date.now()),
     locked: Boolean(m.locked_until && Date.parse(m.locked_until) > Date.now()),
   };
 }
@@ -119,13 +137,14 @@ export async function handleExecutiveRequest(ctx) {
     if (!db || !secret) {
       throw new ApiError(503, "নির্বাহী সদস্য ব্যবস্থা চালু করতে সার্ভারে SUPABASE_URL ও SUPABASE_SERVICE_ROLE_KEY সেট করা প্রয়োজন।", "service_key_missing");
     }
-    const env = { ...ctx, db, secret, ipHash: hashIp(ctx.ip, secret) };
+    const env = { ...ctx, db, secret, ipHash: hashIp(ctx.ip, secret), userAgent: String(ctx.getHeader?.("user-agent") || "").slice(0, 300) };
 
     if (action === "exec-public-members" && ctx.method === "GET") return ctx.send(await publicMembers(env), 200, { "Cache-Control": "no-store" });
-    if (action === "exec-verify-mobile" && ctx.method === "POST") return ctx.send(await verifyMobileStep(env, await ctx.parseBody()));
-    if (action === "exec-verify-identity" && ctx.method === "POST") return ctx.send(await verifyIdentityStep(env, await ctx.parseBody()));
-    if (action === "exec-complete-setup" && ctx.method === "POST") return ctx.send(await completeSetupStep(env, await ctx.parseBody()));
+    if (["exec-verify-mobile", "exec-verify-identity", "exec-complete-setup"].includes(action)) {
+      throw new ApiError(410, "নিজে নিজে নিবন্ধনের পদ্ধতি বন্ধ করা হয়েছে। অ্যাডমিনের দেওয়া Username ও অস্থায়ী পাসওয়ার্ড দিয়ে লগইন করুন।", "self_signup_removed");
+    }
     if (action === "exec-login" && ctx.method === "POST") return ctx.send(await memberLogin(env, await ctx.parseBody()));
+    if (action === "exec-first-password" && ctx.method === "POST") return ctx.send(await firstPassword(env, await ctx.parseBody()));
 
     if (action === "exec-me" && ctx.method === "GET") {
       const member = await requireMember(env);
@@ -184,24 +203,26 @@ async function rateLimit(env, key, limit, windowSeconds) {
   if (data !== true) throw new ApiError(429, "অনেকবার চেষ্টা করা হয়েছে। নিরাপত্তার জন্য ১৫ মিনিট পর আবার চেষ্টা করুন।");
 }
 
-async function getConfig() {
-  const stored = await dbGetSetting("executive_config");
-  return { requireActivationCode: Boolean(stored?.requireActivationCode) };
-}
-
 async function loadMember(env, id) {
   if (!isUuid(id)) return null;
   return must(await env.db.from("executive_members").select(MEMBER_ADMIN_FIELDS).eq("id", id).maybeSingle());
 }
 
-async function loadMemberByMobile(env, mobile) {
-  return must(await env.db.from("executive_members").select(MEMBER_ADMIN_FIELDS).eq("mobile", mobile).maybeSingle());
+async function loadMemberByUsername(env, username) {
+  return must(await env.db.from("executive_members").select(MEMBER_ADMIN_FIELDS).eq("username", username).maybeSingle());
 }
 
 function assertNotLocked(member) {
   if (member.locked_until && Date.parse(member.locked_until) > Date.now()) {
-    throw new ApiError(423, "বারবার ভুল তথ্য দেওয়ায় অ্যাকাউন্টটি সাময়িকভাবে বন্ধ আছে। ৩০ মিনিট পর আবার চেষ্টা করুন অথবা অ্যাডমিনের সঙ্গে যোগাযোগ করুন।");
+    throw new ApiError(423, "বারবার ভুল পাসওয়ার্ড দেওয়ায় অ্যাকাউন্টটি ৩০ মিনিটের জন্য বন্ধ আছে। পরে চেষ্টা করুন অথবা অ্যাডমিনের সঙ্গে যোগাযোগ করুন।", "locked");
   }
+}
+
+async function recordLogin(env, member, username, success, reason) {
+  const result = await env.db.from("executive_login_history").insert({
+    member_id: member?.id || null, username: username || null, success, reason: reason || null, ip_hash: env.ipHash, user_agent: env.userAgent || null,
+  });
+  if (result.error) console.error("[Executive login history]", result.error.message);
 }
 
 async function registerFailure(env, member, reason) {
@@ -210,8 +231,7 @@ async function registerFailure(env, member, reason) {
     ? { failed_attempts: 0, locked_until: new Date(Date.now() + LOCK_MINUTES * 60000).toISOString() }
     : { failed_attempts: attempts };
   await env.db.from("executive_members").update(patch).eq("id", member.id);
-  await audit(env, { actorType: "public", action: "member.verification_failed", targetType: "member", targetId: member.id, actorLabel: member.full_name, details: { reason, attempts, locked: Boolean(patch.locked_until) } });
-  return patch.locked_until ? 0 : MAX_FAILED - attempts;
+  await audit(env, { actorType: "public", action: "member.login_failed", targetType: "member", targetId: member.id, actorLabel: member.full_name, details: { reason, attempts, locked: Boolean(patch.locked_until) } });
 }
 
 // ===================== PUBLIC =====================
@@ -221,158 +241,88 @@ async function publicMembers(env) {
 }
 
 function statusBlockMessage(member) {
-  if (!member.login_enabled) return "আপনার লগইন অনুমতি বর্তমানে বন্ধ আছে। অ্যাডমিনের সঙ্গে যোগাযোগ করুন।";
-  if (member.status === "approved" && !member.password_reset_required) return "আপনার অ্যাকাউন্ট ইতিমধ্যে সক্রিয়। মোবাইল নম্বর ও পাসওয়ার্ড দিয়ে লগইন করুন।";
-  if (member.status === "pending_approval") return "আপনার পরিচয় যাচাই সম্পন্ন হয়েছে এবং আবেদনটি অ্যাডমিনের অনুমোদনের অপেক্ষায় আছে।";
-  if (member.status === "rejected") return "আপনার আবেদনটি অনুমোদিত হয়নি। বিস্তারিত জানতে অ্যাডমিনের সঙ্গে যোগাযোগ করুন।";
   if (member.status === "suspended") return "আপনার অ্যাকাউন্টটি স্থগিত আছে। অ্যাডমিনের সঙ্গে যোগাযোগ করুন।";
+  if (member.status !== "active" || !member.login_enabled) return "আপনার অ্যাকাউন্ট বর্তমানে নিষ্ক্রিয়। অ্যাডমিনের সঙ্গে যোগাযোগ করুন।";
   return null;
 }
 
-async function verifyMobileStep(env, input) {
-  await rateLimit(env, `verify-ip:${env.ipHash || "unknown"}`, 15, 900);
-  const mobile = normalizeMobile(input?.mobile);
-  if (!mobile) throw new ApiError(400, "সঠিক ১১ সংখ্যার মোবাইল নম্বর লিখুন (যেমন ০১৭XXXXXXXX)।");
-  await rateLimit(env, `verify-mobile:${mobile}`, 10, 900);
-  const member = await loadMemberByMobile(env, mobile);
-  if (!member) {
-    await audit(env, { actorType: "public", action: "member.mobile_not_found", details: { mobile: maskMobile(mobile) } });
-    throw new ApiError(404, "এই মোবাইল নম্বরটি নির্বাহী সদস্যদের তালিকায় পাওয়া যায়নি। নম্বরটি আবার দেখুন অথবা অ্যাডমিনের সঙ্গে যোগাযোগ করুন।");
-  }
-  assertNotLocked(member);
-  const blocked = statusBlockMessage(member);
-  if (blocked) throw new ApiError(409, blocked, `status_${member.status}`);
-
-  if (!member.verification_started_at) {
-    await env.db.from("executive_members").update({ verification_started_at: nowIso() }).eq("id", member.id);
-  }
-  const config = await getConfig();
-  const codeRequired = config.requireActivationCode || member.password_reset_required;
-  await audit(env, { actorType: "public", action: "member.mobile_matched", targetType: "member", targetId: member.id, actorLabel: member.full_name });
-  return {
-    ok: true,
-    verifyToken: signToken({ t: "v1", sub: member.id, sv: member.session_version }, STEP_TTL, env.secret),
-    codeRequired,
-    maskedMobile: maskMobile(mobile),
-  };
-}
-
-async function verifyIdentityStep(env, input) {
-  const payload = verifyToken(input?.verifyToken, "v1", env.secret);
-  if (!payload) throw new ApiError(401, "যাচাইয়ের সময়সীমা শেষ হয়েছে। প্রথম ধাপ থেকে আবার শুরু করুন।", "step_expired");
-  await rateLimit(env, `identity-ip:${env.ipHash || "unknown"}`, 20, 900);
-  const member = await loadMember(env, payload.sub);
-  if (!member || member.session_version !== payload.sv) throw new ApiError(401, "যাচাইয়ের সময়সীমা শেষ হয়েছে। প্রথম ধাপ থেকে আবার শুরু করুন।", "step_expired");
-  assertNotLocked(member);
-  const blocked = statusBlockMessage(member);
-  if (blocked) throw new ApiError(409, blocked, `status_${member.status}`);
-
-  const config = await getConfig();
-  const codeRequired = config.requireActivationCode || member.password_reset_required;
-  const code = clean(input?.activationCode, 20);
-
-  const identityOk = identityMatches(member.full_name, input?.fullName)
-    && identityMatches(member.father_name, input?.fatherName)
-    && identityMatches(member.area, input?.area);
-  if (!identityOk) {
-    const left = await registerFailure(env, member, "identity_mismatch");
-    throw new ApiError(401, left > 0
-      ? `দেওয়া তথ্য অ্যাডমিন প্যানেলে সংরক্ষিত তথ্যের সঙ্গে মেলেনি। আর ${left.toLocaleString("bn-BD")} বার চেষ্টা করতে পারবেন।`
-      : "বারবার ভুল তথ্য দেওয়ায় যাচাই ৩০ মিনিটের জন্য বন্ধ করা হয়েছে।");
-  }
-
-  let codeOk = false;
-  if (code) {
-    const valid = member.activation_code_expires_at && Date.parse(member.activation_code_expires_at) > Date.now()
-      && activationCodeMatches(member.id, code, member.activation_code_hash, env.secret);
-    if (!valid) {
-      const left = await registerFailure(env, member, "activation_code_invalid");
-      throw new ApiError(401, left > 0
-        ? `অ্যাক্টিভেশন কোডটি সঠিক নয় বা মেয়াদ শেষ। আর ${left.toLocaleString("bn-BD")} বার চেষ্টা করতে পারবেন।`
-        : "বারবার ভুল তথ্য দেওয়ায় যাচাই ৩০ মিনিটের জন্য বন্ধ করা হয়েছে।");
-    }
-    codeOk = true;
-  } else if (codeRequired) {
-    throw new ApiError(400, "অ্যাডমিনের দেওয়া একবার ব্যবহারযোগ্য অ্যাক্টিভেশন কোডটি লিখুন।", "code_required");
-  }
-
-  await env.db.from("executive_members").update({ failed_attempts: 0, locked_until: null }).eq("id", member.id);
-  await audit(env, { actorType: "public", action: "member.identity_verified", targetType: "member", targetId: member.id, actorLabel: member.full_name, details: { with_code: codeOk } });
-  return {
-    ok: true,
-    setupToken: signToken({ t: "v2", sub: member.id, sv: member.session_version, c: codeOk ? 1 : 0 }, STEP_TTL, env.secret),
-    withCode: codeOk,
-  };
-}
-
-async function completeSetupStep(env, input) {
-  const payload = verifyToken(input?.setupToken, "v2", env.secret);
-  if (!payload) throw new ApiError(401, "যাচাইয়ের সময়সীমা শেষ হয়েছে। প্রথম ধাপ থেকে আবার শুরু করুন।", "step_expired");
-  const member = await loadMember(env, payload.sub);
-  if (!member || member.session_version !== payload.sv) throw new ApiError(401, "যাচাইয়ের সময়সীমা শেষ হয়েছে। প্রথম ধাপ থেকে আবার শুরু করুন।", "step_expired");
-  const blocked = statusBlockMessage(member);
-  if (blocked) throw new ApiError(409, blocked, `status_${member.status}`);
-
-  const password = String(input?.password || "");
-  if (password !== String(input?.confirmPassword || "")) throw new ApiError(400, "দুটি পাসওয়ার্ড মেলেনি।");
-  const problem = passwordProblem(password, member.mobile);
-  if (problem) throw new ApiError(400, problem);
-
-  const withCode = payload.c === 1;
-  const restoreApproval = member.password_reset_required && withCode && Boolean(member.approved_at);
-  const patch = {
-    password_hash: hashPassword(password),
-    status: restoreApproval ? "approved" : "pending_approval",
-    password_reset_required: false,
-    verified_with_code: withCode,
-    submitted_at: nowIso(),
-    session_version: member.session_version + 1,
-    failed_attempts: 0,
-    locked_until: null,
-    ...(withCode ? { activation_code_hash: null, activation_code_expires_at: null } : {}),
-  };
-  const updated = must(await env.db.from("executive_members").update(patch).eq("id", member.id).eq("session_version", member.session_version).select("id"));
-  if (!updated?.length) throw new ApiError(409, "এই আবেদন ইতিমধ্যে জমা হয়েছে। প্রথম ধাপ থেকে আবার শুরু করুন।");
-  await audit(env, { actorType: "member", actorId: member.id, actorLabel: member.full_name, action: restoreApproval ? "member.password_reset_completed" : "member.setup_submitted", targetType: "member", targetId: member.id, details: { with_code: withCode } });
-  return {
-    ok: true,
-    accountStatus: patch.status,
-    message: restoreApproval
-      ? "নতুন পাসওয়ার্ড সংরক্ষিত হয়েছে। এখন মোবাইল নম্বর ও নতুন পাসওয়ার্ড দিয়ে লগইন করুন।"
-      : "পরিচয় যাচাই ও পাসওয়ার্ড তৈরি সম্পন্ন হয়েছে। আপনার আবেদন এখন অ্যাডমিনের অনুমোদনের অপেক্ষায় (Pending Approval)।",
-  };
+function newSession(env, member, sv = member.session_version) {
+  return signToken({ t: "s", sub: member.id, sv }, SESSION_TTL, env.secret);
 }
 
 async function memberLogin(env, input) {
   await rateLimit(env, `login-ip:${env.ipHash || "unknown"}`, 20, 900);
-  const mobile = normalizeMobile(input?.mobile);
+  const username = normalizeUsername(input?.username);
   const password = String(input?.password || "");
-  if (!mobile || !password) throw new ApiError(400, "মোবাইল নম্বর ও পাসওয়ার্ড লিখুন।");
-  await rateLimit(env, `login-mobile:${mobile}`, 10, 900);
-  const member = await loadMemberByMobile(env, mobile);
-  const generic = "মোবাইল নম্বর অথবা পাসওয়ার্ড সঠিক নয়। প্রথমবার হলে আগে পরিচয় যাচাই করে পাসওয়ার্ড তৈরি করুন।";
+  if (!username || !password) throw new ApiError(400, "Username ও পাসওয়ার্ড লিখুন।");
+  await rateLimit(env, `login-user:${username}`, 10, 900);
+  const member = await loadMemberByUsername(env, username);
+  const generic = "Username অথবা পাসওয়ার্ড সঠিক নয়।";
   if (!member) {
     verifyPassword(password, null);
+    await recordLogin(env, null, username, false, "unknown_username");
     throw new ApiError(401, generic);
   }
-  assertNotLocked(member);
+  try {
+    assertNotLocked(member);
+  } catch (error) {
+    await recordLogin(env, member, username, false, "locked");
+    throw error;
+  }
   if (!verifyPassword(password, member.password_hash)) {
     if (member.password_hash) await registerFailure(env, member, "wrong_password");
+    await recordLogin(env, member, username, false, member.password_hash ? "wrong_password" : "no_password");
     throw new ApiError(401, generic);
   }
-  if (!member.login_enabled) throw new ApiError(403, "আপনার লগইন অনুমতি বর্তমানে বন্ধ আছে। অ্যাডমিনের সঙ্গে যোগাযোগ করুন।", "login_disabled");
-  if (member.status === "pending_approval") throw new ApiError(403, "আপনার আবেদন এখনও অ্যাডমিনের অনুমোদনের অপেক্ষায় আছে। অনুমোদনের পর লগইন করতে পারবেন।", "pending_approval");
-  if (member.status === "rejected") throw new ApiError(403, "আপনার আবেদন অনুমোদিত হয়নি। অ্যাডমিনের সঙ্গে যোগাযোগ করুন।", "rejected");
-  if (member.status === "suspended") throw new ApiError(403, "আপনার অ্যাকাউন্টটি স্থগিত আছে। অ্যাডমিনের সঙ্গে যোগাযোগ করুন।", "suspended");
-  if (member.status !== "approved") throw new ApiError(403, "আগে পরিচয় যাচাই সম্পন্ন করুন।", member.status);
+  const blocked = statusBlockMessage(member);
+  if (blocked) {
+    await recordLogin(env, member, username, false, `status_${member.status}`);
+    throw new ApiError(403, blocked, member.status === "suspended" ? "suspended" : "inactive");
+  }
+  if (member.must_change_password && member.temp_password_expires_at && Date.parse(member.temp_password_expires_at) < Date.now()) {
+    await recordLogin(env, member, username, false, "temp_password_expired");
+    throw new ApiError(403, "অস্থায়ী পাসওয়ার্ডের মেয়াদ শেষ হয়ে গেছে। অ্যাডমিনের কাছ থেকে নতুন অস্থায়ী পাসওয়ার্ড নিন।", "temp_expired");
+  }
 
-  await env.db.from("executive_members").update({ last_login_at: nowIso(), failed_attempts: 0, locked_until: null }).eq("id", member.id);
+  await env.db.from("executive_members").update({ failed_attempts: 0, locked_until: null, ...(member.must_change_password ? {} : { last_login_at: nowIso() }) }).eq("id", member.id);
+  if (member.must_change_password) {
+    await recordLogin(env, member, username, true, "first_login_password_change");
+    await audit(env, { actorType: "member", actorId: member.id, actorLabel: member.full_name, action: "member.first_login", targetType: "member", targetId: member.id });
+    return {
+      ok: true,
+      mustChangePassword: true,
+      changeToken: signToken({ t: "pc", sub: member.id, sv: member.session_version }, PASSWORD_CHANGE_TTL, env.secret),
+      member: { fullName: member.full_name, username: member.username },
+    };
+  }
+  await recordLogin(env, member, username, true, null);
   await audit(env, { actorType: "member", actorId: member.id, actorLabel: member.full_name, action: "member.login", targetType: "member", targetId: member.id });
-  return {
-    ok: true,
-    token: signToken({ t: "s", sub: member.id, sv: member.session_version }, SESSION_TTL, env.secret),
-    member: profileMember(member),
-  };
+  return { ok: true, token: newSession(env, member), member: profileMember(member) };
+}
+
+async function firstPassword(env, input) {
+  const payload = verifyToken(input?.changeToken, "pc", env.secret);
+  const expired = "সময়সীমা শেষ হয়েছে। Username ও অস্থায়ী পাসওয়ার্ড দিয়ে আবার লগইন করুন।";
+  if (!payload) throw new ApiError(401, expired, "step_expired");
+  const member = await loadMember(env, payload.sub);
+  if (!member || member.session_version !== payload.sv || !member.must_change_password) throw new ApiError(401, expired, "step_expired");
+  const blocked = statusBlockMessage(member);
+  if (blocked) throw new ApiError(403, blocked, "inactive");
+  const password = String(input?.newPassword || "");
+  if (password !== String(input?.confirmPassword || "")) throw new ApiError(400, "দুটি পাসওয়ার্ড মেলেনি।");
+  const problem = passwordProblemFor(password, member);
+  if (problem) throw new ApiError(400, problem);
+  if (verifyPassword(password, member.password_hash)) throw new ApiError(400, "অস্থায়ী পাসওয়ার্ডটি আবার ব্যবহার করা যাবে না। নিজের নতুন পাসওয়ার্ড দিন।");
+  const sv = member.session_version + 1;
+  const now = nowIso();
+  const updated = must(await env.db.from("executive_members").update({
+    password_hash: hashPassword(password), must_change_password: false, temp_password_expires_at: null, password_changed_at: now,
+    last_login_at: now, session_version: sv, failed_attempts: 0, locked_until: null,
+  }).eq("id", member.id).eq("session_version", member.session_version).select(MEMBER_ADMIN_FIELDS));
+  if (!updated?.length) throw new ApiError(409, expired, "step_expired");
+  await recordLogin(env, member, member.username, true, "first_password_set");
+  await audit(env, { actorType: "member", actorId: member.id, actorLabel: member.full_name, action: "member.first_password_set", targetType: "member", targetId: member.id });
+  return { ok: true, message: "নতুন পাসওয়ার্ড সংরক্ষিত হয়েছে। স্বাগতম!", token: newSession(env, member, sv), member: profileMember(updated[0]) };
 }
 
 // ===================== MEMBER =====================
@@ -383,9 +333,9 @@ async function requireMember(env) {
   if (!payload) throw new ApiError(401, "সেশনের মেয়াদ শেষ হয়েছে। আবার লগইন করুন।", "session_expired");
   const member = await loadMember(env, payload.sub);
   if (!member || member.session_version !== payload.sv) throw new ApiError(401, "সেশনের মেয়াদ শেষ হয়েছে। আবার লগইন করুন।", "session_expired");
-  if (!member.login_enabled || member.status !== "approved") {
-    throw new ApiError(403, statusBlockMessage(member) || "আপনার অ্যাকাউন্ট এখন সক্রিয় নেই।", "inactive");
-  }
+  if (member.must_change_password) throw new ApiError(401, "প্রথমে নিজের নতুন পাসওয়ার্ড তৈরি করুন।", "session_expired");
+  const blocked = statusBlockMessage(member);
+  if (blocked) throw new ApiError(403, blocked, "inactive");
   return member;
 }
 
@@ -478,11 +428,30 @@ async function memberAction(env, member, input) {
     return { ok: true, message: "আপনার মতামত অ্যাডমিনের কাছে পাঠানো হয়েছে।" };
   }
 
+  if (op === "task-decline") {
+    if (!isUuid(input.assignmentId)) throw new ApiError(404, "কাজটি পাওয়া যায়নি।");
+    const assignment = must(await env.db.from("executive_task_assignments").select("*").eq("id", input.assignmentId).eq("member_id", member.id).maybeSingle());
+    if (!assignment) throw new ApiError(404, "কাজটি পাওয়া যায়নি।");
+    if (assignment.status !== "assigned") throw new ApiError(409, "শুধু নতুন কাজ প্রত্যাখ্যান করা যায়।");
+    const reason = cleanMultiline(input.reason, 1000);
+    if (reason.length < 3) throw new ApiError(400, "কাজটি কেন নিতে পারছেন না, সংক্ষেপে লিখুন।");
+    must(await env.db.from("executive_task_assignments").update({ status: "declined", decline_reason: reason, declined_at: nowIso() }).eq("id", assignment.id));
+    await env.db.from("executive_task_updates").insert({ assignment_id: assignment.id, author_type: "member", author_label: member.full_name, note: `কাজটি প্রত্যাখ্যান করা হয়েছে: ${reason}` });
+    await audit(env, { ...actor, action: "task.declined", targetType: "task_assignment", targetId: assignment.id, details: { reason } });
+    return { ok: true, message: "কাজটি প্রত্যাখ্যানের কারণসহ অ্যাডমিনকে জানানো হয়েছে।" };
+  }
+
+  if (op === "mark-notices-seen") {
+    must(await env.db.from("executive_members").update({ notices_seen_at: nowIso() }).eq("id", member.id));
+    return { ok: true };
+  }
+
   if (op === "task-accept" || op === "task-update") {
     if (!isUuid(input.assignmentId)) throw new ApiError(404, "কাজটি পাওয়া যায়নি।");
     const assignment = must(await env.db.from("executive_task_assignments").select("*").eq("id", input.assignmentId).eq("member_id", member.id).maybeSingle());
     if (!assignment) throw new ApiError(404, "কাজটি পাওয়া যায়নি।");
     if (assignment.status === "completed") throw new ApiError(409, "এই কাজটি ইতিমধ্যে সম্পন্ন হিসেবে অনুমোদিত হয়েছে।");
+    if (assignment.status === "declined") throw new ApiError(409, "এই কাজটি আপনি প্রত্যাখ্যান করেছেন। প্রয়োজনে অ্যাডমিনকে জানান।");
     if (op === "task-accept") {
       if (assignment.status !== "assigned") throw new ApiError(409, "কাজটি আগেই গ্রহণ করা হয়েছে।");
       must(await env.db.from("executive_task_assignments").update({ status: "accepted", accepted_at: nowIso() }).eq("id", assignment.id));
@@ -525,8 +494,9 @@ async function memberAction(env, member, input) {
       const owns = must(await env.db.from("executive_task_assignments").select("id").eq("task_id", taskId).eq("member_id", member.id).maybeSingle());
       if (!owns) throw new ApiError(404, "কাজটি পাওয়া যায়নি।");
     }
-    must(await env.db.from("executive_messages").insert({ member_id: member.id, sender_type: "member", sender_label: member.full_name, subject: clean(input.subject, 200) || null, body, important: Boolean(input.important), task_id: taskId }));
-    await audit(env, { ...actor, action: "message.sent_to_admin", targetType: "member", targetId: member.id });
+    const kind = MEMBER_MESSAGE_KINDS.includes(input.kind) ? input.kind : "general";
+    must(await env.db.from("executive_messages").insert({ member_id: member.id, sender_type: "member", sender_label: member.full_name, subject: clean(input.subject, 200) || null, body, important: Boolean(input.important), task_id: taskId, kind }));
+    await audit(env, { ...actor, action: "message.sent_to_admin", targetType: "member", targetId: member.id, details: { kind } });
     return { ok: true, message: "বার্তা পাঠানো হয়েছে।" };
   }
 
@@ -538,12 +508,13 @@ async function memberAction(env, member, input) {
   if (op === "change-password") {
     if (!verifyPassword(input.currentPassword, member.password_hash)) throw new ApiError(400, "বর্তমান পাসওয়ার্ড সঠিক নয়।");
     if (String(input.newPassword || "") !== String(input.confirmPassword || "")) throw new ApiError(400, "নতুন পাসওয়ার্ড দুটি মেলেনি।");
-    const problem = passwordProblem(input.newPassword, member.mobile);
+    const problem = passwordProblemFor(input.newPassword, member);
     if (problem) throw new ApiError(400, problem);
+    if (String(input.newPassword) === String(input.currentPassword)) throw new ApiError(400, "নতুন পাসওয়ার্ড বর্তমান পাসওয়ার্ড থেকে আলাদা হতে হবে।");
     const sv = member.session_version + 1;
-    must(await env.db.from("executive_members").update({ password_hash: hashPassword(input.newPassword), session_version: sv }).eq("id", member.id));
+    must(await env.db.from("executive_members").update({ password_hash: hashPassword(input.newPassword), password_changed_at: nowIso(), session_version: sv }).eq("id", member.id));
     await audit(env, { ...actor, action: "member.password_changed", targetType: "member", targetId: member.id });
-    return { ok: true, message: "পাসওয়ার্ড পরিবর্তন হয়েছে।", token: signToken({ t: "s", sub: member.id, sv }, SESSION_TTL, env.secret) };
+    return { ok: true, message: "পাসওয়ার্ড পরিবর্তন হয়েছে। অন্য সব ডিভাইস থেকে লগআউট করা হয়েছে।", token: newSession(env, member, sv) };
   }
 
   if (op === "finance-propose") {
@@ -569,7 +540,7 @@ async function requireAdmin(env) {
 }
 
 async function adminData(env) {
-  const [members, notices, adviceRequests, adviceResponses, tasks, assignments, updates, reports, messages, finRequests, finApprovals, auditLog, config] = await Promise.all([
+  const [members, notices, adviceRequests, adviceResponses, tasks, assignments, updates, reports, messages, finRequests, finApprovals, auditLog, loginHistory] = await Promise.all([
     env.db.from("executive_members").select(MEMBER_ADMIN_FIELDS).order("serial_no", { ascending: true }),
     env.db.from("executive_notices").select("*").order("created_at", { ascending: false }).limit(200),
     env.db.from("executive_advice_requests").select("*").order("created_at", { ascending: false }).limit(200),
@@ -582,7 +553,7 @@ async function adminData(env) {
     env.db.from("executive_financial_requests").select("*").order("created_at", { ascending: false }).limit(200),
     env.db.from("executive_financial_approvals").select("*").order("created_at", { ascending: true }),
     env.db.from("executive_audit_log").select("*").order("created_at", { ascending: false }).limit(300),
-    getConfig(),
+    env.db.from("executive_login_history").select("id, member_id, username, success, reason, created_at").order("created_at", { ascending: false }).limit(500),
   ]);
   return {
     members: must(members).map(adminMember),
@@ -597,7 +568,7 @@ async function adminData(env) {
     financialRequests: must(finRequests),
     financialApprovals: must(finApprovals),
     auditLog: must(auditLog),
-    config,
+    loginHistory: must(loginHistory),
     permissionsCatalog: MEMBER_PERMISSIONS,
   };
 }
@@ -627,6 +598,11 @@ function memberFields(input, { partial }) {
     if (!Number.isInteger(serial) || serial < 1 || serial > 100000) errors.push("সঠিক ক্রমিক নম্বর দিন।");
     else set("serial_no", serial);
   }
+  if (!partial || input.username !== undefined) {
+    const username = normalizeUsername(input.username);
+    if (!username) errors.push("Username ৩–৩২ অক্ষরের হবে; শুধু ইংরেজি ছোট হাতের অক্ষর, সংখ্যা, ডট (.), ড্যাশ (-) বা আন্ডারস্কোর (_) ব্যবহার করুন।");
+    else set("username", username);
+  }
   for (const [key, column, label] of [["fullName", "full_name", "সদস্যের নাম"], ["fatherName", "father_name", "পিতার নাম"], ["area", "area", "এলাকার নাম"]]) {
     if (!partial || input[key] !== undefined) {
       const value = clean(input[key], 120);
@@ -639,11 +615,42 @@ function memberFields(input, { partial }) {
     if (!mobile) errors.push("সঠিক ১১ সংখ্যার মোবাইল নম্বর দিন।");
     else set("mobile", mobile);
   }
-  if (input.designation !== undefined) set("designation", clean(input.designation, 120) || null);
+  if (input.address !== undefined) set("address", clean(input.address, 300) || null);
+  for (const [key, column, max] of [["designation", "designation", 120], ["committee", "committee", 120], ["termLabel", "term_label", 60], ["fullNameEn", "full_name_en", 120], ["fatherNameEn", "father_name_en", 120], ["designationEn", "designation_en", 120], ["areaEn", "area_en", 120]]) {
+    if (input[key] !== undefined) set(column, clean(input[key], max) || null);
+  }
   if (input.showInDirectory !== undefined) set("show_in_directory", Boolean(input.showInDirectory));
-  if (input.loginEnabled !== undefined) set("login_enabled", Boolean(input.loginEnabled));
   if (errors.length) throw new ApiError(400, errors.join(" "));
   return out;
+}
+
+function tempPasswordPatch(member) {
+  const password = generateTempPassword();
+  const expiresAt = new Date(Date.now() + TEMP_PASSWORD_DAYS * 86400000).toISOString();
+  return {
+    password,
+    expiresAt,
+    patch: {
+      password_hash: hashPassword(password), must_change_password: true, temp_password_expires_at: expiresAt,
+      failed_attempts: 0, locked_until: null, session_version: (member?.session_version || 0) + 1,
+    },
+  };
+}
+
+async function resolveTargets(env, input) {
+  if (input.target === "all-active" || input.memberId === "all-active") {
+    return must(await env.db.from("executive_members").select("id").eq("status", "active")).map((m) => m.id);
+  }
+  if (input.target === "pending-work") {
+    const open = must(await env.db.from("executive_task_assignments").select("member_id").in("status", ["assigned", "accepted", "in_progress", "returned"]));
+    const ids = [...new Set(open.map((a) => a.member_id))];
+    if (!ids.length) return [];
+    return must(await env.db.from("executive_members").select("id").in("id", ids).eq("status", "active")).map((m) => m.id);
+  }
+  const ids = Array.isArray(input.memberIds) ? input.memberIds : [input.memberId];
+  const wanted = [...new Set(ids.filter(isUuid))];
+  if (!wanted.length) return [];
+  return must(await env.db.from("executive_members").select("id").in("id", wanted)).map((m) => m.id);
 }
 
 async function adminAction(env, admin, input) {
@@ -658,11 +665,18 @@ async function adminAction(env, admin, input) {
   // ---------- members ----------
   if (op === "member-create") {
     const fields = memberFields(input, { partial: false });
+    const status = STATUSES.includes(input.status) ? input.status : "active";
     const id = crypto.randomUUID();
     const photo = await savePhoto(env, id, input.photo);
-    const row = must(await env.db.from("executive_members").insert({ id, ...fields, photo_url: photo ?? null, created_by: admin.email }).select(MEMBER_ADMIN_FIELDS).single());
-    await audit(env, { ...actor, action: "member.created", targetType: "member", targetId: id, details: { serial_no: row.serial_no, name: row.full_name } });
-    return { ok: true, member: adminMember(row), message: "নির্বাহী সদস্য যুক্ত হয়েছে।" };
+    const temp = tempPasswordPatch(null);
+    const row = must(await env.db.from("executive_members").insert({
+      id, show_in_directory: true, ...fields, ...temp.patch, session_version: 1, status, login_enabled: true, photo_url: photo ?? null, created_by: admin.email,
+    }).select(MEMBER_ADMIN_FIELDS).single());
+    await audit(env, { ...actor, action: "member.created", targetType: "member", targetId: id, details: { serial_no: row.serial_no, name: row.full_name, username: row.username, status } });
+    return {
+      ok: true, member: adminMember(row), message: "নির্বাহী সদস্য যুক্ত হয়েছে।",
+      credentials: { name: row.full_name, username: row.username, password: temp.password, expiresAt: temp.expiresAt },
+    };
   }
 
   if (op === "member-update") {
@@ -670,10 +684,8 @@ async function adminAction(env, admin, input) {
     const fields = memberFields(input, { partial: true });
     const photo = await savePhoto(env, member.id, input.photo);
     if (photo !== undefined) fields.photo_url = photo;
-    // Changing the mobile number or login permission invalidates existing sessions.
-    if ((fields.mobile && fields.mobile !== member.mobile) || (fields.login_enabled === false && member.login_enabled)) {
-      fields.session_version = member.session_version + 1;
-    }
+    // A new username invalidates existing sessions.
+    if (fields.username && fields.username !== member.username) fields.session_version = member.session_version + 1;
     const row = must(await env.db.from("executive_members").update(fields).eq("id", member.id).select(MEMBER_ADMIN_FIELDS).single());
     const changed = Object.keys(fields).filter((key) => key !== "session_version" && JSON.stringify(fields[key]) !== JSON.stringify(member[key]));
     await audit(env, { ...actor, action: "member.updated", targetType: "member", targetId: member.id, details: { changed } });
@@ -683,97 +695,47 @@ async function adminAction(env, admin, input) {
   if (op === "member-delete") {
     const member = await memberOrFail();
     must(await env.db.from("executive_members").delete().eq("id", member.id));
-    await audit(env, { ...actor, action: "member.deleted", targetType: "member", targetId: member.id, details: { serial_no: member.serial_no, name: member.full_name, father_name: member.father_name, area: member.area, status: member.status } });
+    await audit(env, { ...actor, action: "member.deleted", targetType: "member", targetId: member.id, details: { serial_no: member.serial_no, name: member.full_name, username: member.username, status: member.status } });
     return { ok: true, message: "সদস্য মুছে ফেলা হয়েছে।" };
   }
 
-  if (op === "member-set-login") {
+  if (op === "member-set-status") {
     const member = await memberOrFail();
-    const enabled = Boolean(input.enabled);
-    const patch = { login_enabled: enabled, ...(enabled ? {} : { session_version: member.session_version + 1 }) };
-    must(await env.db.from("executive_members").update(patch).eq("id", member.id));
-    await audit(env, { ...actor, action: enabled ? "member.login_enabled" : "member.login_disabled", targetType: "member", targetId: member.id });
-    return { ok: true, message: enabled ? "লগইন অনুমতি চালু হয়েছে।" : "লগইন অনুমতি বন্ধ হয়েছে।" };
-  }
-
-  if (op === "member-approve") {
-    const member = await memberOrFail();
-    if (member.status !== "pending_approval") throw new ApiError(409, "শুধু অনুমোদনের অপেক্ষায় থাকা আবেদন অনুমোদন করা যায়।");
-    if (!member.password_hash) throw new ApiError(409, "সদস্য এখনও পাসওয়ার্ড তৈরি করেননি।");
-    must(await env.db.from("executive_members").update({ status: "approved", approved_at: nowIso(), approved_by: admin.email, rejection_reason: null }).eq("id", member.id));
-    await audit(env, { ...actor, action: "member.approved", targetType: "member", targetId: member.id, details: { verified_with_code: member.verified_with_code } });
-    return { ok: true, message: "সদস্যের অ্যাকাউন্ট অনুমোদিত ও সক্রিয় হয়েছে।" };
-  }
-
-  if (op === "member-reject") {
-    const member = await memberOrFail();
-    if (!["pending_approval", "pending_verification"].includes(member.status)) throw new ApiError(409, "এই অবস্থায় আবেদন বাতিল করা যায় না।");
+    const status = input.status;
+    if (!STATUSES.includes(status)) throw new ApiError(400, "অবস্থা সঠিক নয়।");
+    if (member.status === status) throw new ApiError(409, "সদস্য ইতিমধ্যে এই অবস্থায় আছেন।");
     const reason = clean(input.reason, 500);
-    must(await env.db.from("executive_members").update({ status: "rejected", rejected_at: nowIso(), rejected_by: admin.email, rejection_reason: reason || null, session_version: member.session_version + 1 }).eq("id", member.id));
-    await audit(env, { ...actor, action: "member.rejected", targetType: "member", targetId: member.id, details: { reason } });
-    return { ok: true, message: "আবেদন বাতিল করা হয়েছে।" };
-  }
-
-  if (op === "member-suspend") {
-    const member = await memberOrFail();
-    if (member.status === "suspended") throw new ApiError(409, "অ্যাকাউন্টটি আগেই স্থগিত।");
-    const reason = clean(input.reason, 500);
-    must(await env.db.from("executive_members").update({
-      status: "suspended", suspended_at: nowIso(), suspended_by: admin.email, session_version: member.session_version + 1,
-      extra: { ...(member.extra || {}), status_before_suspension: member.status, suspension_reason: reason || null },
-    }).eq("id", member.id));
-    await audit(env, { ...actor, action: "member.suspended", targetType: "member", targetId: member.id, details: { reason, previous_status: member.status } });
-    return { ok: true, message: "অ্যাকাউন্ট স্থগিত করা হয়েছে।" };
-  }
-
-  if (op === "member-reinstate") {
-    const member = await memberOrFail();
-    if (member.status !== "suspended") throw new ApiError(409, "শুধু স্থগিত অ্যাকাউন্ট পুনরায় চালু করা যায়।");
-    const previous = member.extra?.status_before_suspension;
-    const status = previous && previous !== "suspended" && STATUSES.includes(previous) ? previous : (member.password_hash && member.approved_at ? "approved" : "pending_verification");
-    const extra = { ...(member.extra || {}) };
-    delete extra.status_before_suspension;
-    must(await env.db.from("executive_members").update({ status, suspended_at: null, suspended_by: null, extra }).eq("id", member.id));
-    await audit(env, { ...actor, action: "member.reinstated", targetType: "member", targetId: member.id, details: { status } });
-    return { ok: true, message: "অ্যাকাউন্ট পুনরায় চালু হয়েছে।" };
-  }
-
-  if (op === "member-reopen") {
-    const member = await memberOrFail();
-    if (member.status !== "rejected") throw new ApiError(409, "শুধু বাতিল আবেদন পুনরায় খোলা যায়।");
-    must(await env.db.from("executive_members").update({ status: "pending_verification", password_hash: null, verified_with_code: false, submitted_at: null, session_version: member.session_version + 1 }).eq("id", member.id));
-    await audit(env, { ...actor, action: "member.reopened", targetType: "member", targetId: member.id });
-    return { ok: true, message: "সদস্য আবার পরিচয় যাচাই করে আবেদন করতে পারবেন।" };
-  }
-
-  if (op === "member-issue-code" || op === "member-reset-password") {
-    const member = await memberOrFail();
-    if (member.status === "suspended") throw new ApiError(409, "স্থগিত অ্যাকাউন্টের জন্য কোড দেওয়া যাবে না। আগে অ্যাকাউন্ট চালু করুন।");
-    if (member.status === "rejected") throw new ApiError(409, "বাতিল আবেদন আগে পুনরায় খুলুন।");
-    const code = generateActivationCode();
-    const expiresAt = new Date(Date.now() + CODE_TTL_DAYS * 86400000).toISOString();
-    const patch = { activation_code_hash: hashActivationCode(member.id, code, env.secret), activation_code_expires_at: expiresAt, failed_attempts: 0, locked_until: null };
-    if (op === "member-reset-password") {
-      if (!member.password_hash) throw new ApiError(409, "সদস্য এখনও পাসওয়ার্ড তৈরি করেননি; শুধু অ্যাক্টিভেশন কোড দিন।");
-      Object.assign(patch, {
-        password_hash: null,
-        status: "pending_verification",
-        password_reset_required: member.status === "approved",
-        session_version: member.session_version + 1,
-      });
-    } else if (member.status === "approved" || member.status === "pending_approval") {
-      throw new ApiError(409, "এই সদস্যের পরিচয় যাচাই আগেই সম্পন্ন। পাসওয়ার্ড ভুলে গেলে পাসওয়ার্ড রিসেট ব্যবহার করুন।");
-    }
+    const patch = { status, login_enabled: true };
+    if (status !== "active") patch.session_version = member.session_version + 1;
+    if (status === "suspended") Object.assign(patch, { suspended_at: nowIso(), suspended_by: admin.email, extra: { ...(member.extra || {}), suspension_reason: reason || null } });
+    else Object.assign(patch, { suspended_at: null, suspended_by: null });
+    if (status === "active") Object.assign(patch, { failed_attempts: 0, locked_until: null });
     must(await env.db.from("executive_members").update(patch).eq("id", member.id));
-    await audit(env, { ...actor, action: op === "member-reset-password" ? "member.password_reset" : "member.activation_code_issued", targetType: "member", targetId: member.id, details: { expires_at: expiresAt } });
+    await audit(env, { ...actor, action: `member.status_${status}`, targetType: "member", targetId: member.id, details: { from: member.status, reason: reason || undefined } });
+    const labels = { active: "সক্রিয় করা হয়েছে", inactive: "নিষ্ক্রিয় করা হয়েছে", suspended: "স্থগিত করা হয়েছে" };
+    const needsPassword = status === "active" && !member.password_hash;
+    return { ok: true, needsPassword, message: `অ্যাকাউন্ট ${labels[status]}।${needsPassword ? " সদস্যের এখনও পাসওয়ার্ড নেই — “পাসওয়ার্ড রিসেট” দিয়ে অস্থায়ী পাসওয়ার্ড তৈরি করুন।" : ""}` };
+  }
+
+  if (op === "member-reset-password") {
+    const member = await memberOrFail();
+    const temp = tempPasswordPatch(member);
+    must(await env.db.from("executive_members").update(temp.patch).eq("id", member.id));
+    await audit(env, { ...actor, action: "member.password_reset", targetType: "member", targetId: member.id, details: { expires_at: temp.expiresAt } });
     return {
       ok: true,
-      code,
-      expiresAt,
-      message: op === "member-reset-password"
-        ? "পাসওয়ার্ড রিসেট হয়েছে। সদস্যকে কোডটি সরাসরি দিন; তিনি আবার পরিচয় যাচাই করে নতুন পাসওয়ার্ড তৈরি করবেন।"
-        : "অ্যাক্টিভেশন কোড তৈরি হয়েছে। কোডটি শুধু এখনই দেখা যাবে, সদস্যকে সরাসরি দিন।",
+      message: member.status === "active" ? "নতুন অস্থায়ী পাসওয়ার্ড তৈরি হয়েছে। সদস্য আগের সব ডিভাইস থেকে লগআউট হয়েছেন।" : "অস্থায়ী পাসওয়ার্ড তৈরি হয়েছে। সদস্য লগইন করতে পারবেন অ্যাকাউন্ট সক্রিয় করার পর।",
+      credentials: { name: member.full_name, username: member.username, password: temp.password, expiresAt: temp.expiresAt },
     };
+  }
+
+  if (op === "member-activity") {
+    const member = await memberOrFail();
+    const [logins, actions] = await Promise.all([
+      env.db.from("executive_login_history").select("id, success, reason, user_agent, created_at").eq("member_id", member.id).order("created_at", { ascending: false }).limit(100),
+      env.db.from("executive_audit_log").select("id, actor_type, actor_label, action, details, created_at").or(`target_id.eq.${member.id},actor_id.eq.${member.id}`).order("created_at", { ascending: false }).limit(200),
+    ]);
+    return { ok: true, logins: must(logins), activity: must(actions) };
   }
 
   if (op === "member-unlock") {
@@ -848,11 +810,16 @@ async function adminAction(env, admin, input) {
     if (title.length < 2) throw new ApiError(400, "কাজের শিরোনাম লিখুন।");
     const memberIds = Array.isArray(input.memberIds) ? [...new Set(input.memberIds.filter(isUuid))] : [];
     if (!memberIds.length) throw new ApiError(400, "অন্তত একজন সদস্য নির্বাচন করুন।");
-    const valid = must(await env.db.from("executive_members").select("id").in("id", memberIds).eq("status", "approved"));
-    if (valid.length !== memberIds.length) throw new ApiError(400, "শুধু অনুমোদিত সদস্যদের কাজ দেওয়া যায়।");
+    const valid = must(await env.db.from("executive_members").select("id").in("id", memberIds).eq("status", "active"));
+    if (valid.length !== memberIds.length) throw new ApiError(400, "শুধু সক্রিয় সদস্যদের কাজ দেওয়া যায়।");
     const priority = ["low", "normal", "high", "urgent"].includes(input.priority) ? input.priority : "normal";
     const task = must(await env.db.from("executive_tasks").insert({ title, description: cleanMultiline(input.description, 6000), priority, due_date: isDate(input.dueDate) ? input.dueDate : null, created_by: admin.email }).select("id").single());
     must(await env.db.from("executive_task_assignments").insert(memberIds.map((memberId) => ({ task_id: task.id, member_id: memberId }))));
+    // New-task notification in each member's inbox.
+    must(await env.db.from("executive_messages").insert(memberIds.map((memberId) => ({
+      member_id: memberId, sender_type: "admin", sender_label: "অ্যাডমিন", kind: "task", task_id: task.id, important: priority === "urgent" || priority === "high",
+      subject: "নতুন দায়িত্ব", body: `আপনাকে একটি নতুন কাজ দেওয়া হয়েছে: ${title}${isDate(input.dueDate) ? ` (শেষ তারিখ ${input.dueDate})` : ""}। ড্যাশবোর্ডের “আমার কাজ” থেকে গ্রহণ বা প্রত্যাখ্যান করুন।`,
+    }))));
     await audit(env, { ...actor, action: "task.created", targetType: "task", targetId: task.id, details: { title, members: memberIds.length } });
     return { ok: true, message: "কাজ নির্ধারণ করা হয়েছে।" };
   }
@@ -894,16 +861,16 @@ async function adminAction(env, admin, input) {
   }
 
   // ---------- messages ----------
-  if (op === "message-send") {
+  if (op === "message-send" || op === "reminder-send") {
     const body = cleanMultiline(input.body, 4000);
     if (!body) throw new ApiError(400, "বার্তা লিখুন।");
-    const targets = input.memberId === "all-approved"
-      ? must(await env.db.from("executive_members").select("id").eq("status", "approved")).map((m) => m.id)
-      : [input.memberId].filter(isUuid);
-    if (!targets.length) throw new ApiError(400, "প্রাপক সদস্য নির্বাচন করুন।");
-    must(await env.db.from("executive_messages").insert(targets.map((memberId) => ({ member_id: memberId, sender_type: "admin", sender_label: "অ্যাডমিন", subject: clean(input.subject, 200) || null, body, important: Boolean(input.important) }))));
-    await audit(env, { ...actor, action: "message.sent_to_members", targetType: "member", targetId: targets.length === 1 ? targets[0] : null, details: { recipients: targets.length, important: Boolean(input.important) } });
-    return { ok: true, message: "বার্তা পাঠানো হয়েছে।" };
+    const kind = op === "reminder-send" ? "reminder" : (ADMIN_MESSAGE_KINDS.includes(input.kind) ? input.kind : "personal");
+    const targets = await resolveTargets(env, input);
+    if (!targets.length) throw new ApiError(400, input.target === "pending-work" ? "এখন কারও হাতে চলমান কাজ নেই।" : "প্রাপক সদস্য নির্বাচন করুন।");
+    const subject = clean(input.subject, 200) || (kind === "reminder" ? "রিমাইন্ডার" : null);
+    must(await env.db.from("executive_messages").insert(targets.map((memberId) => ({ member_id: memberId, sender_type: "admin", sender_label: "অ্যাডমিন", subject, body, kind, important: Boolean(input.important) || kind === "notice" }))));
+    await audit(env, { ...actor, action: kind === "reminder" ? "message.reminder_sent" : "message.sent_to_members", targetType: "member", targetId: targets.length === 1 ? targets[0] : null, details: { recipients: targets.length, kind, important: Boolean(input.important) } });
+    return { ok: true, message: `${targets.length.toLocaleString("bn-BD")} জন সদস্যের কাছে বার্তা পাঠানো হয়েছে।` };
   }
 
   if (op === "message-mark-read") {
@@ -935,15 +902,6 @@ async function adminAction(env, admin, input) {
     const updated = must(await env.db.from("executive_financial_requests").select("status").eq("id", request.id).single());
     await audit(env, { ...actor, action: `finance.${input.decision}`, targetType: "financial_request", targetId: request.id, details: { resulting_status: updated.status } });
     return { ok: true, message: updated.status === "approved" ? "প্রয়োজনীয় সংখ্যক অনুমোদন সম্পন্ন; প্রস্তাবটি অনুমোদিত।" : updated.status === "rejected" ? "প্রস্তাবটি বাতিল হয়েছে।" : "আপনার অনুমোদন রেকর্ড হয়েছে; আরও অনুমোদন প্রয়োজন।" };
-  }
-
-  // ---------- settings ----------
-  if (op === "config-save") {
-    const config = { requireActivationCode: Boolean(input.requireActivationCode), updatedAt: nowIso(), updatedBy: admin.email };
-    const saved = await dbSetSetting("executive_config", config);
-    if (!saved) throw new ApiError(503, "সেটিংস সংরক্ষণ করা যায়নি।");
-    await audit(env, { ...actor, action: "config.updated", targetType: "config", details: { requireActivationCode: config.requireActivationCode } });
-    return { ok: true, message: "সেটিংস সংরক্ষণ হয়েছে।" };
   }
 
   throw new ApiError(400, "কাজটি শনাক্ত করা যায়নি।");

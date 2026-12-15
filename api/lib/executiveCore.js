@@ -165,3 +165,33 @@ export function safeFileName(name) {
 }
 
 export const MEMBER_PERMISSIONS = ["finance_propose"];
+
+// ---------- usernames & temporary passwords ----------
+// Lower-case latin letters, digits, dot, dash, underscore; 3-32 chars; starts with a letter or digit.
+export function normalizeUsername(raw) {
+  const value = toAsciiDigits(raw).normalize("NFKC").trim().toLowerCase();
+  return /^[a-z0-9][a-z0-9._-]{2,31}$/.test(value) ? value : null;
+}
+
+const TEMP_UPPER = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+const TEMP_LOWER = "abcdefghijkmnpqrstuvwxyz";
+const TEMP_DIGIT = "23456789";
+
+function pick(alphabet, count) {
+  const bytes = crypto.randomBytes(count);
+  let out = "";
+  for (let i = 0; i < count; i += 1) out += alphabet[bytes[i] % alphabet.length];
+  return out;
+}
+
+// Easy to read aloud / type on a phone, no look-alike characters, always passes passwordProblem().
+export function generateTempPassword() {
+  return `${pick(TEMP_UPPER, 1)}${pick(TEMP_LOWER, 3)}-${pick(TEMP_DIGIT, 4)}-${pick(TEMP_LOWER + TEMP_DIGIT, 4)}`;
+}
+
+export function passwordProblemFor(password, { mobile, username } = {}) {
+  const base = passwordProblem(password, mobile);
+  if (base) return base;
+  if (username && String(password).toLowerCase().includes(String(username).toLowerCase())) return "Username দিয়ে পাসওয়ার্ড তৈরি করবেন না।";
+  return null;
+}
