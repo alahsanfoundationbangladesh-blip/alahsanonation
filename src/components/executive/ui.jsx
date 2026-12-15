@@ -3,16 +3,29 @@
 import { FiFileText, FiImage, FiX } from "react-icons/fi";
 
 export const MEMBER_STATUS = {
-  pending_verification: { label: "যাচাইয়ের অপেক্ষায়", tone: "bg-amber-50 text-amber-800 ring-amber-200" },
-  pending_approval: { label: "অনুমোদনের অপেক্ষায়", tone: "bg-sky-50 text-sky-800 ring-sky-200" },
-  approved: { label: "অনুমোদিত", tone: "bg-emerald-50 text-emerald-800 ring-emerald-200" },
-  rejected: { label: "বাতিল", tone: "bg-rose-50 text-rose-800 ring-rose-200" },
-  suspended: { label: "স্থগিত", tone: "bg-gray-100 text-gray-700 ring-gray-300" },
+  active: { label: "সক্রিয়", tone: "bg-emerald-50 text-emerald-800 ring-emerald-200" },
+  inactive: { label: "নিষ্ক্রিয়", tone: "bg-gray-100 text-gray-700 ring-gray-300" },
+  suspended: { label: "স্থগিত", tone: "bg-rose-50 text-rose-800 ring-rose-200" },
+};
+
+export const NEW_MEMBER_DAYS = 30;
+export const isNewMember = (m) => Date.now() - Date.parse(m.created_at) < NEW_MEMBER_DAYS * 86400000;
+
+export const MESSAGE_KIND = {
+  personal: "ব্যক্তিগত বার্তা",
+  announcement: "ঘোষণা",
+  notice: "গুরুত্বপূর্ণ নোটিশ",
+  task: "কাজের নোটিফিকেশন",
+  reminder: "রিমাইন্ডার",
+  general: "সাধারণ বার্তা",
+  suggestion: "পরামর্শ",
+  complaint: "অভিযোগ",
 };
 
 export const TASK_STATUS = {
   assigned: { label: "নতুন কাজ", tone: "bg-amber-50 text-amber-800 ring-amber-200" },
   accepted: { label: "গৃহীত", tone: "bg-sky-50 text-sky-800 ring-sky-200" },
+  declined: { label: "প্রত্যাখ্যাত", tone: "bg-gray-100 text-gray-700 ring-gray-300" },
   in_progress: { label: "চলমান", tone: "bg-indigo-50 text-indigo-800 ring-indigo-200" },
   submitted: { label: "রিপোর্ট জমা", tone: "bg-violet-50 text-violet-800 ring-violet-200" },
   completed: { label: "সম্পন্ন", tone: "bg-emerald-50 text-emerald-800 ring-emerald-200" },

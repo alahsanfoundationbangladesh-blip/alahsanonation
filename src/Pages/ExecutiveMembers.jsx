@@ -1,10 +1,18 @@
 import { useEffect, useMemo, useState } from "react";
 import { Helmet } from "react-helmet";
 import { Link } from "react-router-dom";
-import { FiArrowRight, FiLock, FiMapPin, FiSearch, FiShield, FiUser, FiUsers } from "react-icons/fi";
+import toast from "react-hot-toast";
+import { FiArrowRight, FiDownload, FiLock, FiMapPin, FiPrinter, FiSearch, FiShield, FiUser, FiUsers, FiX } from "react-icons/fi";
 import { useBranding } from "../context/BrandingContext";
 import { executiveApi } from "../utils/executiveApi";
 import { EmptyState, MemberAvatar, bnNumber } from "../components/executive/ui";
+import { buildMemberDoc, pdfFileName } from "../components/executive/memberDocs";
+
+const selectClass = "w-full rounded-xl border border-gray-300 bg-white px-3 py-2.5 text-gray-800 outline-primary";
+const toDocMember = (m) => ({
+  serial_no: m.serialNo, full_name: m.fullName, father_name: m.fatherName, designation: m.designation, area: m.area, photo_url: m.photoUrl,
+  full_name_en: m.fullNameEn, father_name_en: m.fatherNameEn, designation_en: m.designationEn, area_en: m.areaEn,
+});
 
 const ExecutiveMembers = () => {
   const { settings } = useBranding();
@@ -12,6 +20,10 @@ const ExecutiveMembers = () => {
   const [state, setState] = useState("loading");
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
+  const [designation, setDesignation] = useState("");
+  const [area, setArea] = useState("");
+  const [committee, setCommittee] = useState("");
+  const [pdfBusy, setPdfBusy] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -21,11 +33,36 @@ const ExecutiveMembers = () => {
     return () => { active = false; };
   }, []);
 
+  const options = useMemo(() => {
+    const uniq = (key) => [...new Set(members.map((m) => m[key]).filter(Boolean))].sort((a, b) => a.localeCompare(b, "bn"));
+    return { designations: uniq("designation"), areas: uniq("area"), committees: uniq("committee") };
+  }, [members]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return members;
-    return members.filter((m) => [m.fullName, m.fatherName, m.area, m.designation].some((v) => String(v || "").toLowerCase().includes(q)));
-  }, [members, query]);
+    return members.filter((m) => (!designation || m.designation === designation) && (!area || m.area === area) && (!committee || m.committee === committee)
+      && (!q || [m.fullName, m.fatherName, m.area, m.designation, m.fullNameEn, m.designationEn].some((v) => String(v || "").toLowerCase().includes(q))));
+  }, [members, query, designation, area, committee]);
+
+  const filtersOn = Boolean(query || designation || area || committee);
+  const clearFilters = () => { setQuery(""); setDesignation(""); setArea(""); setCommittee(""); };
+
+  const makePdf = async (kind) => {
+    if (!filtered.length) return;
+    setPdfBusy(kind);
+    try {
+      const { downloadPdf, printPdf } = await import("../components/executive/pdfEngine");
+      const subtitle = [designation, area, committee].filter(Boolean).join(" · ");
+      const doc = buildMemberDoc({ members: filtered.map(toDocMember), lang: "bn", includePhotos: true, includeAddress: true, siteName: settings.siteName, logo: settings.logo, subtitle });
+      doc.columns = doc.columns.map((c) => (c.key === "address" ? { ...c, label: "এলাকা" } : c));
+      if (kind === "print") await printPdf(doc); else await downloadPdf(doc, pdfFileName("executive-members"));
+    } catch (err) {
+      console.error(err);
+      toast.error("PDF তৈরি করা যায়নি। আবার চেষ্টা করুন।");
+    } finally {
+      setPdfBusy("");
+    }
+  };
 
   const areaCount = useMemo(() => new Set(members.map((m) => m.area)).size, [members]);
 
@@ -63,16 +100,41 @@ const ExecutiveMembers = () => {
         <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <h2 id="member-list-title" className="text-2xl font-bold text-gray-800">সদস্য তালিকা</h2>
-            <p className="mt-1 text-sm text-gray-500">ক্রমিক নম্বর অনুযায়ী সাজানো</p>
+            <p className="mt-1 text-sm text-gray-500">ক্রমিক নম্বর অনুযায়ী সাজানো{filtersOn && members.length ? ` · ${bnNumber(filtered.length)} জন দেখানো হচ্ছে` : ""}</p>
           </div>
           {members.length > 0 ? (
-            <label className="relative block w-full sm:w-72">
-              <span className="sr-only">সদস্য খুঁজুন</span>
-              <FiSearch aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
-              <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="নাম বা এলাকা লিখে খুঁজুন" className="w-full rounded-xl border border-gray-300 bg-white py-2.5 pl-10 pr-4 outline-primary" />
-            </label>
+            <div className="flex gap-2">
+              <button type="button" disabled={Boolean(pdfBusy) || !filtered.length} onClick={() => makePdf("pdf")} className="inline-flex items-center gap-2 rounded-xl border border-gray-300 bg-white px-4 py-2.5 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-60"><FiDownload aria-hidden="true" /> {pdfBusy === "pdf" ? "তৈরি হচ্ছে…" : "PDF"}</button>
+              <button type="button" disabled={Boolean(pdfBusy) || !filtered.length} onClick={() => makePdf("print")} className="inline-flex items-center gap-2 rounded-xl border border-gray-300 bg-white px-4 py-2.5 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-60"><FiPrinter aria-hidden="true" /> {pdfBusy === "print" ? "তৈরি হচ্ছে…" : "প্রিন্ট"}</button>
+            </div>
           ) : null}
         </div>
+
+        {members.length > 0 ? (
+          <div className="mt-4 grid gap-3 rounded-2xl border border-gray-100 bg-white p-3 shadow-sm sm:grid-cols-2 lg:grid-cols-[1.5fr_1fr_1fr_auto]">
+            <label className="relative block">
+              <span className="sr-only">সদস্য খুঁজুন</span>
+              <FiSearch aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
+              <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="নাম, পদবি বা এলাকা লিখে খুঁজুন" className="w-full rounded-xl border border-gray-300 bg-white py-2.5 pl-10 pr-4 outline-primary" />
+            </label>
+            <select value={designation} onChange={(e) => setDesignation(e.target.value)} className={selectClass} aria-label="পদবি অনুযায়ী">
+              <option value="">সব পদবি</option>
+              {options.designations.map((d) => <option key={d} value={d}>{d}</option>)}
+            </select>
+            <select value={area} onChange={(e) => setArea(e.target.value)} className={selectClass} aria-label="এলাকা অনুযায়ী">
+              <option value="">সব এলাকা</option>
+              {options.areas.map((d) => <option key={d} value={d}>{d}</option>)}
+            </select>
+            {options.committees.length ? (
+              <select value={committee} onChange={(e) => setCommittee(e.target.value)} className={`${selectClass} sm:col-span-2 lg:col-span-1`} aria-label="কমিটি অনুযায়ী">
+                <option value="">সব কমিটি</option>
+                {options.committees.map((d) => <option key={d} value={d}>{d}</option>)}
+              </select>
+            ) : filtersOn ? (
+              <button type="button" onClick={clearFilters} className="inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-sm font-semibold text-gray-600 hover:bg-gray-100"><FiX aria-hidden="true" /> মুছুন</button>
+            ) : <span className="hidden lg:block" />}
+          </div>
+        ) : null}
 
         <div className="mt-5">
           {state === "loading" ? (
@@ -87,7 +149,7 @@ const ExecutiveMembers = () => {
             <EmptyState icon={FiUsers} title="এখনও কোনো নির্বাহী সদস্যের তথ্য প্রকাশ করা হয়নি" text="অ্যাডমিন প্যানেল থেকে সদস্য যুক্ত করা হলে এখানে দেখা যাবে।" />
           ) : null}
           {state === "ready" && members.length > 0 && filtered.length === 0 ? (
-            <EmptyState icon={FiSearch} title="এই নামে কোনো সদস্য পাওয়া যায়নি" />
+            <div className="text-center"><EmptyState icon={FiSearch} title="এই খোঁজে কোনো সদস্য পাওয়া যায়নি" /><button type="button" onClick={clearFilters} className="mt-2 text-sm font-semibold text-primary hover:underline">সব ফিল্টার মুছুন</button></div>
           ) : null}
           {filtered.length > 0 ? (
             <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -102,6 +164,7 @@ const ExecutiveMembers = () => {
                     {member.designation ? <p className="mt-0.5 text-sm font-semibold text-primary">{member.designation}</p> : null}
                     <p className="mt-2 flex items-center gap-1.5 text-sm text-gray-600"><FiUser aria-hidden="true" className="shrink-0 text-gray-400" /> পিতা: {member.fatherName}</p>
                     <p className="mt-1 flex items-center gap-1.5 text-sm text-gray-600"><FiMapPin aria-hidden="true" className="shrink-0 text-gray-400" /> {member.area}</p>
+                    {member.committee || member.termLabel ? <p className="mt-2 inline-block rounded-full bg-gray-100 px-2.5 py-0.5 text-xs text-gray-600">{[member.committee, member.termLabel].filter(Boolean).join(" · ")}</p> : null}
                   </div>
                 </li>
               ))}
@@ -117,7 +180,7 @@ const ExecutiveMembers = () => {
             <div>
               <h2 id="exec-login-title" className="text-xl font-bold text-gray-800">নির্বাহী সদস্য লগইন</h2>
               <p className="mt-1 text-gray-600">
-                নিবন্ধিত নির্বাহী সদস্যরা মোবাইল নম্বর ও পাসওয়ার্ড দিয়ে নিজের ড্যাশবোর্ডে প্রবেশ করবেন। প্রথমবার হলে ধাপে ধাপে পরিচয় যাচাই করে পাসওয়ার্ড তৈরি করুন।
+                নির্বাহী সদস্যরা অ্যাডমিনের দেওয়া Username ও পাসওয়ার্ড দিয়ে নিজের ড্যাশবোর্ডে প্রবেশ করবেন। প্রথমবার লগইনের পর নিজের নতুন পাসওয়ার্ড তৈরি করতে হবে।
               </p>
               <p className="mt-2 flex items-center gap-1.5 text-xs text-gray-500"><FiLock aria-hidden="true" /> সাধারণ সদস্যদের Google লগইন আগের মতোই থাকবে।</p>
             </div>

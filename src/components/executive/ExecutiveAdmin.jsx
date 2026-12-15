@@ -2,46 +2,41 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import toast from "react-hot-toast";
 import {
-  FiAlertTriangle, FiBell, FiCheck, FiCheckSquare, FiCopy, FiDollarSign, FiEdit2, FiEye, FiFileText, FiKey,
-  FiList, FiLock, FiMessageCircle, FiMessageSquare, FiPlus, FiRefreshCw, FiSettings, FiTrash2, FiUnlock, FiUsers, FiX,
+  FiAlertTriangle, FiBarChart2, FiBell, FiCheckSquare, FiDollarSign, FiFileText, FiList, FiLogIn, FiMessageCircle, FiMessageSquare,
+  FiEdit2, FiPrinter, FiRefreshCw, FiShield, FiTrash2, FiUsers,
 } from "react-icons/fi";
-import { executiveApi, fileToPhoto } from "../../utils/executiveApi";
+import { executiveApi } from "../../utils/executiveApi";
+import { useBranding } from "../../context/BrandingContext";
 import {
-  ADVICE_KIND, Attachments, Badge, EmptyState, MEMBER_STATUS, MemberAvatar, Modal, NOTICE_CATEGORY, PRIORITY, REVIEW_STATUS, TASK_STATUS,
+  ADVICE_KIND, Attachments, Badge, EmptyState, NOTICE_CATEGORY, PRIORITY, REVIEW_STATUS, TASK_STATUS,
   bnNumber, formatDate, inputClass, labelClass, primaryButton, secondaryButton,
 } from "./ui";
+import AdminMembers, { LoginRow } from "./AdminMembers";
+import AdminComms from "./AdminComms";
+import AdminPdf from "./AdminPdf";
+import AdminAnalytics from "./AdminAnalytics";
 
 const SUB_TABS = [
-  ["members", "সদস্য ও অনুমোদন", FiUsers],
-  ["notices", "নোটিশ", FiBell],
+  ["members", "সদস্য", FiUsers],
+  ["analytics", "রিপোর্ট ও পরিসংখ্যান", FiBarChart2],
+  ["pdf", "PDF তালিকা", FiPrinter],
+  ["messages", "যোগাযোগ ও নোটিফিকেশন", FiMessageCircle],
+  ["tasks", "দায়িত্ব / কাজ", FiCheckSquare],
+  ["reports", "জমা দেওয়া রিপোর্ট", FiFileText],
+  ["notices", "নোটিশ বোর্ড", FiBell],
   ["advice", "পরামর্শ", FiMessageSquare],
-  ["tasks", "কাজ", FiCheckSquare],
-  ["reports", "রিপোর্ট", FiFileText],
-  ["messages", "বার্তা", FiMessageCircle],
+  ["logins", "লগইন ইতিহাস", FiLogIn],
   ["finance", "আর্থিক অনুমোদন", FiDollarSign],
   ["audit", "অডিট লগ", FiList],
-  ["settings", "সেটিংস", FiSettings],
+  ["security", "নিরাপত্তা", FiShield],
 ];
-
-const STATUS_FILTERS = [
-  ["all", "সব সদস্য"],
-  ["pending_verification", "Pending Verification"],
-  ["pending_approval", "Pending Approval"],
-  ["approved", "Approved Members"],
-  ["rejected", "Rejected Members"],
-  ["suspended", "Suspended Members"],
-];
-
-const PERMISSION_LABELS = { finance_propose: "আর্থিক প্রস্তাব জমা দিতে পারবেন (অনুমোদন নয়)" };
-
-const emptyMember = { serialNo: "", fullName: "", fatherName: "", mobile: "", area: "", designation: "", showInDirectory: true, loginEnabled: true, photo: undefined };
 
 export default function ExecutiveAdmin({ adminUser }) {
+  const { settings } = useBranding();
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [sub, setSub] = useState("members");
   const [busy, setBusy] = useState(false);
-  const [codeInfo, setCodeInfo] = useState(null);
 
   const load = useCallback(async () => {
     try {
@@ -59,8 +54,7 @@ export default function ExecutiveAdmin({ adminUser }) {
     setBusy(true);
     try {
       const result = await executiveApi.admin(adminUser, payload);
-      if (result.code) setCodeInfo({ code: result.code, expiresAt: result.expiresAt, message: result.message });
-      else if (result.message) toast.success(result.message);
+      if (result.message && !result.credentials) toast.success(result.message);
       after?.(result);
       await load();
       return true;
@@ -73,22 +67,17 @@ export default function ExecutiveAdmin({ adminUser }) {
   }, [adminUser, load]);
 
   const membersById = useMemo(() => new Map((data?.members || []).map((m) => [m.id, m])), [data]);
-  const counts = useMemo(() => {
-    const c = { all: 0 };
-    for (const m of data?.members || []) { c.all += 1; c[m.status] = (c[m.status] || 0) + 1; }
-    return c;
-  }, [data]);
   const badges = useMemo(() => {
     if (!data) return {};
     return {
-      members: counts.pending_approval || 0,
+      members: data.members.filter((m) => m.locked).length,
       advice: data.adviceResponses.filter((r) => r.status === "submitted").length,
       tasks: data.assignments.filter((a) => a.status === "submitted").length,
       reports: data.reports.filter((r) => r.status === "submitted").length,
       messages: data.messages.filter((m) => m.sender_type === "member" && !m.read_at).length,
       finance: data.financialRequests.filter((r) => r.status === "pending").length,
     };
-  }, [data, counts]);
+  }, [data]);
 
   if (!data) {
     return error ? (
@@ -101,13 +90,14 @@ export default function ExecutiveAdmin({ adminUser }) {
   }
 
   const ctx = { data, act, busy, membersById };
+  const brand = { siteName: settings.siteName, logo: settings.logo };
 
   return (
     <div>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-2xl font-bold text-gray-800">১৩. নির্বাহী সদস্য ব্যবস্থাপনা</h2>
-          <p className="mt-1 text-sm text-gray-600">সদস্য এন্ট্রি, পরিচয় যাচাই ও অনুমোদন, নোটিশ, কাজ, রিপোর্ট, যোগাযোগ এবং আর্থিক স্বচ্ছতা।</p>
+          <p className="mt-1 text-sm text-gray-600">সদস্যের অ্যাকাউন্ট, Username ও পাসওয়ার্ড, দায়িত্ব, রিপোর্ট, যোগাযোগ, PDF ও পরিসংখ্যান।</p>
         </div>
         <button type="button" onClick={load} className={`${secondaryButton} text-sm`}><FiRefreshCw aria-hidden="true" /> রিফ্রেশ</button>
       </div>
@@ -123,202 +113,19 @@ export default function ExecutiveAdmin({ adminUser }) {
       </div>
 
       <div className="mt-5">
-        {sub === "members" ? <Members {...ctx} counts={counts} /> : null}
+        {sub === "members" ? <AdminMembers {...ctx} adminUser={adminUser} siteName={settings.siteName} actionLabels={ACTION_LABELS} /> : null}
+        {sub === "analytics" ? <AdminAnalytics data={data} {...brand} /> : null}
+        {sub === "pdf" ? <AdminPdf data={data} {...brand} /> : null}
+        {sub === "messages" ? <AdminComms {...ctx} /> : null}
         {sub === "notices" ? <Notices {...ctx} /> : null}
         {sub === "advice" ? <Advice {...ctx} /> : null}
         {sub === "tasks" ? <Tasks {...ctx} /> : null}
         {sub === "reports" ? <Reports {...ctx} /> : null}
-        {sub === "messages" ? <Messages {...ctx} /> : null}
+        {sub === "logins" ? <LoginLog {...ctx} /> : null}
         {sub === "finance" ? <Finance {...ctx} adminEmail={adminUser?.email} /> : null}
         {sub === "audit" ? <Audit {...ctx} /> : null}
-        {sub === "settings" ? <Settings {...ctx} /> : null}
+        {sub === "security" ? <Security /> : null}
       </div>
-
-      {codeInfo ? (
-        <Modal title="একবার ব্যবহারযোগ্য কোড" onClose={() => setCodeInfo(null)}>
-          <p className="text-sm text-gray-700">{codeInfo.message}</p>
-          <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl border-2 border-dashed border-primary bg-gray-50 px-5 py-4">
-            <code className="font-mono text-2xl font-bold tracking-widest text-gray-800">{codeInfo.code}</code>
-            <button type="button" className={secondaryButton} onClick={() => navigator.clipboard?.writeText(codeInfo.code).then(() => toast.success("কোড কপি হয়েছে।"))}><FiCopy aria-hidden="true" /> কপি</button>
-          </div>
-          <p className="mt-3 text-xs text-gray-500">মেয়াদ: {formatDate(codeInfo.expiresAt, true)} পর্যন্ত। এই জানালা বন্ধ করলে কোডটি আর দেখা যাবে না; প্রয়োজনে নতুন কোড তৈরি করুন।</p>
-        </Modal>
-      ) : null}
-    </div>
-  );
-}
-
-function MemberForm({ initial, onSubmit, onCancel, busy }) {
-  const [form, setForm] = useState(initial);
-  const [preview, setPreview] = useState(initial.photoUrl || "");
-  const set = (key) => (e) => setForm({ ...form, [key]: e.target.type === "checkbox" ? e.target.checked : e.target.value });
-  return (
-    <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); onSubmit(form); }}>
-      <div className="grid gap-4 sm:grid-cols-[120px_1fr]">
-        <label className={labelClass}>ক্রমিক নম্বর *<input value={form.serialNo} onChange={set("serialNo")} required inputMode="numeric" className={inputClass} /></label>
-        <label className={labelClass}>সদস্যের নাম *<input value={form.fullName} onChange={set("fullName")} required className={inputClass} /></label>
-      </div>
-      <label className={labelClass}>পিতার নাম *<input value={form.fatherName} onChange={set("fatherName")} required className={inputClass} /></label>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <label className={labelClass}>মোবাইল নম্বর *<input value={form.mobile} onChange={set("mobile")} required inputMode="tel" placeholder="01XXXXXXXXX" className={inputClass} /></label>
-        <label className={labelClass}>এলাকার নাম *<input value={form.area} onChange={set("area")} required className={inputClass} /></label>
-      </div>
-      <label className={labelClass}>পদবি (ঐচ্ছিক)<input value={form.designation || ""} onChange={set("designation")} className={inputClass} /></label>
-      <div>
-        <span className={labelClass}>সদস্যের ছবি (ঐচ্ছিক, পরেও যুক্ত করা যাবে)</span>
-        <div className="mt-2 flex items-center gap-3">
-          {preview ? <img src={preview} alt="" className="h-14 w-14 rounded-2xl object-cover" /> : <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-gray-100 text-xs text-gray-400">ছবি নেই</div>}
-          <label className={`${secondaryButton} cursor-pointer text-sm`}>ছবি নির্বাচন
-            <input type="file" accept="image/png,image/jpeg,image/webp" className="sr-only" onChange={async (e) => {
-              const file = e.target.files?.[0];
-              e.target.value = "";
-              if (!file) return;
-              try { const url = await fileToPhoto(file); setForm((f) => ({ ...f, photo: url })); setPreview(url); } catch (err) { toast.error(err.message); }
-            }} />
-          </label>
-          {preview ? <button type="button" className="text-sm font-semibold text-rose-600" onClick={() => { setForm({ ...form, photo: null }); setPreview(""); }}>ছবি সরান</button> : null}
-        </div>
-      </div>
-      <div className="space-y-2 rounded-xl bg-gray-50 p-3">
-        <label className="flex items-center gap-2 text-sm text-gray-700"><input type="checkbox" checked={form.showInDirectory} onChange={set("showInDirectory")} className="checkbox checkbox-sm checkbox-primary" /> পাবলিক নির্বাহী সদস্য তালিকায় দেখাবে</label>
-        <label className="flex items-center gap-2 text-sm text-gray-700"><input type="checkbox" checked={form.loginEnabled} onChange={set("loginEnabled")} className="checkbox checkbox-sm checkbox-primary" /> লগইন অনুমতি চালু</label>
-      </div>
-      <p className="text-xs text-gray-500">মোবাইল নম্বর কখনও পাবলিক পাতায় দেখানো হয় না।</p>
-      <div className="flex justify-end gap-2">
-        <button type="button" onClick={onCancel} className={secondaryButton}>বাতিল</button>
-        <button type="submit" disabled={busy} className={primaryButton}>{busy ? "সংরক্ষণ হচ্ছে…" : "সংরক্ষণ করুন"}</button>
-      </div>
-    </form>
-  );
-}
-
-function MemberActions({ m, act, busy, onEdit, onView }) {
-  const btn = "inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-50";
-  const ask = (text) => window.prompt(text) ?? null;
-  return (
-    <div className="flex flex-wrap gap-1.5">
-      <button type="button" className={btn} onClick={onView}><FiEye aria-hidden="true" /> বিস্তারিত</button>
-      <button type="button" className={btn} onClick={onEdit}><FiEdit2 aria-hidden="true" /> এডিট</button>
-      {m.status === "pending_approval" ? (
-        <>
-          <button type="button" disabled={busy} className={`${btn} border-emerald-300 text-emerald-700`} onClick={() => act({ op: "member-approve", id: m.id }, { confirm: `${m.full_name}-এর আবেদন অনুমোদন করবেন?` })}><FiCheck aria-hidden="true" /> অনুমোদন</button>
-          <button type="button" disabled={busy} className={`${btn} border-rose-300 text-rose-700`} onClick={() => { const reason = ask("বাতিলের কারণ (ঐচ্ছিক):"); if (reason !== null) act({ op: "member-reject", id: m.id, reason }); }}><FiX aria-hidden="true" /> বাতিল</button>
-        </>
-      ) : null}
-      {m.status === "pending_verification" ? (
-        <>
-          <button type="button" disabled={busy} className={btn} onClick={() => act({ op: "member-issue-code", id: m.id })}><FiKey aria-hidden="true" /> অ্যাক্টিভেশন কোড</button>
-          <button type="button" disabled={busy} className={`${btn} text-rose-700`} onClick={() => { const reason = ask("বাতিলের কারণ (ঐচ্ছিক):"); if (reason !== null) act({ op: "member-reject", id: m.id, reason }); }}><FiX aria-hidden="true" /> বাতিল</button>
-        </>
-      ) : null}
-      {m.status === "rejected" ? <button type="button" disabled={busy} className={btn} onClick={() => act({ op: "member-reopen", id: m.id })}><FiRefreshCw aria-hidden="true" /> পুনরায় খুলুন</button> : null}
-      {m.status === "approved" ? <button type="button" disabled={busy} className={btn} onClick={() => act({ op: "member-reset-password", id: m.id }, { confirm: "পাসওয়ার্ড রিসেট করলে সদস্য লগআউট হবেন এবং কোড দিয়ে আবার যাচাই করে নতুন পাসওয়ার্ড তৈরি করবেন। চালিয়ে যাবেন?" })}><FiKey aria-hidden="true" /> পাসওয়ার্ড রিসেট</button> : null}
-      {m.status === "suspended"
-        ? <button type="button" disabled={busy} className={`${btn} text-emerald-700`} onClick={() => act({ op: "member-reinstate", id: m.id })}><FiUnlock aria-hidden="true" /> পুনরায় চালু</button>
-        : <button type="button" disabled={busy} className={`${btn} text-amber-700`} onClick={() => { const reason = ask("স্থগিতের কারণ (ঐচ্ছিক):"); if (reason !== null) act({ op: "member-suspend", id: m.id, reason }); }}><FiLock aria-hidden="true" /> স্থগিত</button>}
-      <button type="button" disabled={busy} className={btn} onClick={() => act({ op: "member-set-login", id: m.id, enabled: !m.login_enabled })}>{m.login_enabled ? "লগইন বন্ধ" : "লগইন চালু"}</button>
-      {m.locked ? <button type="button" disabled={busy} className={btn} onClick={() => act({ op: "member-unlock", id: m.id })}><FiUnlock aria-hidden="true" /> লক খুলুন</button> : null}
-      <button type="button" disabled={busy} className={`${btn} text-rose-700`} onClick={() => act({ op: "member-delete", id: m.id }, { confirm: `${m.full_name}-কে স্থায়ীভাবে মুছে ফেলবেন? তাঁর কাজ, রিপোর্ট ও বার্তাও মুছে যাবে। অডিট লগ থেকে যাবে।` })}><FiTrash2 aria-hidden="true" /> মুছুন</button>
-    </div>
-  );
-}
-
-function Members({ data, act, busy, counts }) {
-  const [filter, setFilter] = useState(counts.pending_approval ? "pending_approval" : "all");
-  const [editing, setEditing] = useState(null);
-  const [viewing, setViewing] = useState(null);
-  const [q, setQ] = useState("");
-  const list = data.members.filter((m) => (filter === "all" || m.status === filter)
-    && (!q.trim() || [m.full_name, m.father_name, m.area, m.mobile, String(m.serial_no)].some((v) => String(v || "").toLowerCase().includes(q.trim().toLowerCase()))));
-  const nextSerial = data.members.reduce((max, m) => Math.max(max, m.serial_no), 0) + 1;
-  const viewed = viewing ? data.members.find((m) => m.id === viewing) : null;
-
-  const toForm = (m) => ({ id: m.id, serialNo: String(m.serial_no), fullName: m.full_name, fatherName: m.father_name, mobile: m.mobile, area: m.area, designation: m.designation || "", showInDirectory: m.show_in_directory, loginEnabled: m.login_enabled, photoUrl: m.photo_url, photo: undefined });
-
-  return (
-    <div>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-2">
-          {STATUS_FILTERS.map(([id, label]) => (
-            <button key={id} type="button" onClick={() => setFilter(id)} className={`rounded-full px-3 py-1.5 text-xs font-semibold ring-1 ring-inset ${filter === id ? "bg-gray-800 text-white ring-gray-800" : "bg-white text-gray-700 ring-gray-200 hover:bg-gray-50"}`}>
-              {label} ({bnNumber(counts[id] || 0)})
-            </button>
-          ))}
-        </div>
-        <button type="button" onClick={() => setEditing({ ...emptyMember, serialNo: String(nextSerial) })} className={primaryButton}><FiPlus aria-hidden="true" /> নতুন সদস্য</button>
-      </div>
-      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="নাম, এলাকা, মোবাইল বা ক্রমিক দিয়ে খুঁজুন" className={`${inputClass} mt-4`} aria-label="সদস্য খুঁজুন" />
-
-      <div className="mt-4 space-y-3">
-        {list.length ? list.map((m) => (
-          <article key={m.id} className="rounded-2xl border border-gray-100 bg-white p-4 shadow-sm">
-            <div className="flex flex-wrap items-start gap-3">
-              <MemberAvatar member={m} size="h-12 w-12" text="text-base" />
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="rounded-md bg-gray-100 px-1.5 text-xs font-bold text-gray-600">#{bnNumber(m.serial_no)}</span>
-                  <h3 className="font-bold text-gray-800">{m.full_name}</h3>
-                  <Badge map={MEMBER_STATUS} value={m.status} />
-                  {!m.login_enabled ? <span className="rounded-full bg-gray-800 px-2 py-0.5 text-xs font-semibold text-white">লগইন বন্ধ</span> : null}
-                  {m.locked ? <span className="rounded-full bg-rose-600 px-2 py-0.5 text-xs font-semibold text-white">সাময়িক লক</span> : null}
-                  {!m.show_in_directory ? <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-600">তালিকায় লুকানো</span> : null}
-                </div>
-                <p className="mt-1 text-sm text-gray-600">পিতা: {m.father_name} · {m.area} · {m.mobile}{m.designation ? ` · ${m.designation}` : ""}</p>
-                {m.status === "pending_approval" ? (
-                  <p className={`mt-1 text-xs font-semibold ${m.verified_with_code ? "text-emerald-700" : "text-amber-700"}`}>
-                    {m.verified_with_code ? "অ্যাক্টিভেশন কোড দিয়ে যাচাই করেছেন" : "কোড ছাড়া আবেদন — অনুমোদনের আগে ফোনে বা সরাসরি পরিচয় নিশ্চিত করুন"} · জমা: {formatDate(m.submitted_at, true)}
-                  </p>
-                ) : null}
-              </div>
-            </div>
-            <div className="mt-3"><MemberActions m={m} act={act} busy={busy} onEdit={() => setEditing(toForm(m))} onView={() => setViewing(m.id)} /></div>
-          </article>
-        )) : <EmptyState icon={FiUsers} title={data.members.length ? "এই তালিকায় কোনো সদস্য নেই" : "এখনও কোনো নির্বাহী সদস্য এন্ট্রি করা হয়নি"} text={data.members.length ? "" : "“নতুন সদস্য” বোতামে চাপ দিয়ে প্রথম সদস্য যুক্ত করুন।"} />}
-      </div>
-
-      {editing ? (
-        <Modal title={editing.id ? "সদস্যের তথ্য এডিট" : "নতুন নির্বাহী সদস্য"} onClose={() => setEditing(null)}>
-          <MemberForm initial={editing} busy={busy} onCancel={() => setEditing(null)} onSubmit={async (form) => {
-            const { photoUrl, ...payload } = form;
-            void photoUrl;
-            const ok = await act({ op: editing.id ? "member-update" : "member-create", ...payload });
-            if (ok) setEditing(null);
-          }} />
-        </Modal>
-      ) : null}
-
-      {viewed ? (
-        <Modal title="সদস্যের বিস্তারিত" onClose={() => setViewing(null)} wide>
-          <div className="flex items-center gap-4">
-            <MemberAvatar member={viewed} size="h-16 w-16" text="text-xl" />
-            <div><h3 className="text-xl font-bold text-gray-800">{viewed.full_name}</h3><Badge map={MEMBER_STATUS} value={viewed.status} /></div>
-          </div>
-          <dl className="mt-5 grid gap-3 text-sm sm:grid-cols-2">
-            {[
-              ["ক্রমিক নম্বর", bnNumber(viewed.serial_no)], ["পিতার নাম", viewed.father_name], ["মোবাইল", viewed.mobile], ["এলাকা", viewed.area],
-              ["পদবি", viewed.designation || "—"], ["পাসওয়ার্ড তৈরি", viewed.has_password ? "হ্যাঁ" : "না"],
-              ["যাচাই শুরু", formatDate(viewed.verification_started_at, true) || "—"], ["আবেদন জমা", formatDate(viewed.submitted_at, true) || "—"],
-              ["কোড দিয়ে যাচাই", viewed.verified_with_code ? "হ্যাঁ" : "না"], ["সক্রিয় কোড আছে", viewed.activation_code_active ? `হ্যাঁ (${formatDate(viewed.activation_code_expires_at, true)} পর্যন্ত)` : "না"],
-              ["ভুল চেষ্টা", bnNumber(viewed.failed_attempts)], ["অনুমোদন", viewed.approved_at ? `${formatDate(viewed.approved_at, true)} · ${viewed.approved_by}` : "—"],
-              ["বাতিল", viewed.rejected_at ? `${formatDate(viewed.rejected_at, true)} · ${viewed.rejection_reason || "কারণ উল্লেখ নেই"}` : "—"],
-              ["স্থগিত", viewed.suspended_at ? `${formatDate(viewed.suspended_at, true)} · ${viewed.suspended_by}` : "—"],
-              ["সর্বশেষ লগইন", formatDate(viewed.last_login_at, true) || "—"], ["এন্ট্রি", `${formatDate(viewed.created_at, true)} · ${viewed.created_by || ""}`],
-            ].map(([k, v]) => <div key={k} className="rounded-xl bg-gray-50 p-3"><dt className="text-xs text-gray-500">{k}</dt><dd className="font-semibold text-gray-800 break-words">{v}</dd></div>)}
-          </dl>
-          <div className="mt-5 rounded-xl border border-gray-100 p-4">
-            <p className="text-sm font-bold text-gray-800">অতিরিক্ত অনুমতি</p>
-            {data.permissionsCatalog.map((perm) => (
-              <label key={perm} className="mt-2 flex items-center gap-2 text-sm text-gray-700">
-                <input type="checkbox" className="checkbox checkbox-sm checkbox-primary" checked={viewed.permissions?.includes(perm)} disabled={busy}
-                  onChange={(e) => act({ op: "member-set-permissions", id: viewed.id, permissions: e.target.checked ? [...(viewed.permissions || []), perm] : (viewed.permissions || []).filter((p) => p !== perm) })} />
-                {PERMISSION_LABELS[perm] || perm}
-              </label>
-            ))}
-            <p className="mt-2 text-xs text-gray-500">নির্বাহী সদস্যরা ডিফল্টভাবে কোনো আর্থিক লেনদেন, নতুন সদস্য তৈরি বা অন্যের তথ্য পরিবর্তন করতে পারেন না।</p>
-          </div>
-          <div className="mt-5"><MemberActions m={viewed} act={act} busy={busy} onEdit={() => { setViewing(null); setEditing(toForm(viewed)); }} onView={() => {}} /></div>
-        </Modal>
-      ) : null}
     </div>
   );
 }
@@ -439,7 +246,7 @@ function Advice({ data, act, busy, membersById }) {
 }
 
 function Tasks({ data, act, busy, membersById }) {
-  const approved = data.members.filter((m) => m.status === "approved");
+  const approved = data.members.filter((m) => m.status === "active");
   const [form, setForm] = useState({ title: "", description: "", priority: "normal", dueDate: "", memberIds: [] });
   const [notes, setNotes] = useState({});
   const toggle = (id) => setForm((f) => ({ ...f, memberIds: f.memberIds.includes(id) ? f.memberIds.filter((x) => x !== id) : [...f.memberIds, id] }));
@@ -454,7 +261,7 @@ function Tasks({ data, act, busy, membersById }) {
           <label className={labelClass}>শেষ তারিখ<input type="date" value={form.dueDate} onChange={(e) => setForm({ ...form, dueDate: e.target.value })} className={inputClass} /></label>
         </div>
         <fieldset>
-          <legend className={labelClass}>যাঁদের কাজ দেবেন (শুধু অনুমোদিত সদস্য)</legend>
+          <legend className={labelClass}>যাঁদের কাজ দেবেন (শুধু সক্রিয় সদস্য)</legend>
           {approved.length ? (
             <div className="mt-2 flex flex-wrap gap-2">
               <button type="button" onClick={() => setForm({ ...form, memberIds: form.memberIds.length === approved.length ? [] : approved.map((m) => m.id) })} className="rounded-full bg-gray-800 px-3 py-1 text-xs font-semibold text-white">{form.memberIds.length === approved.length ? "সব বাদ" : "সবাই"}</button>
@@ -464,7 +271,7 @@ function Tasks({ data, act, busy, membersById }) {
                 </label>
               ))}
             </div>
-          ) : <p className="mt-1 text-sm text-gray-500">এখনও কোনো অনুমোদিত সদস্য নেই।</p>}
+          ) : <p className="mt-1 text-sm text-gray-500">এখনও কোনো সক্রিয় সদস্য নেই।</p>}
         </fieldset>
         <button type="submit" disabled={busy || !form.memberIds.length} className={primaryButton}>কাজ নির্ধারণ</button>
       </form>
@@ -492,6 +299,7 @@ function Tasks({ data, act, busy, membersById }) {
                       <span className="text-xs text-gray-500">{bnNumber(a.progress)}%</span>
                     </div>
                     <div className="mt-2 h-1.5 rounded-full bg-gray-100"><div className="h-1.5 rounded-full bg-primary" style={{ width: `${a.progress}%` }} /></div>
+                    {a.status === "declined" ? <p className="mt-2 rounded-lg bg-gray-50 px-3 py-2 text-xs text-gray-700"><span className="font-semibold">প্রত্যাখ্যানের কারণ:</span> {a.decline_reason || "—"}</p> : null}
                     {updates.length ? (
                       <details className="mt-2">
                         <summary className="cursor-pointer text-xs font-semibold text-primary">অগ্রগতি ও প্রমাণ ({bnNumber(updates.length)})</summary>
@@ -543,68 +351,6 @@ function Reports({ data, act, busy, membersById }) {
       ))}
     </div>
   ) : <EmptyState icon={FiFileText} title="এখনও কোনো রিপোর্ট জমা হয়নি" />;
-}
-
-function Messages({ data, act, busy, membersById }) {
-  const approved = data.members.filter((m) => m.status === "approved");
-  const threads = useMemo(() => {
-    const map = new Map();
-    for (const msg of data.messages) map.set(msg.member_id, [...(map.get(msg.member_id) || []), msg]);
-    return map;
-  }, [data.messages]);
-  const [selected, setSelected] = useState("");
-  const [form, setForm] = useState({ subject: "", body: "", important: false });
-  const thread = selected && selected !== "all-approved" ? threads.get(selected) || [] : [];
-  const unreadFor = (id) => (threads.get(id) || []).filter((m) => m.sender_type === "member" && !m.read_at).length;
-
-  useEffect(() => {
-    if (selected && selected !== "all-approved" && unreadFor(selected) > 0) act({ op: "message-mark-read", memberId: selected });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected]);
-
-  const people = data.members.filter((m) => threads.has(m.id) || m.status === "approved");
-  return (
-    <div className="grid gap-4 lg:grid-cols-[260px_1fr]">
-      <div className="space-y-1.5">
-        <button type="button" onClick={() => setSelected("all-approved")} className={`w-full rounded-xl px-3 py-2.5 text-left text-sm font-semibold ${selected === "all-approved" ? "bg-primary text-white" : "bg-gray-100 text-gray-700"}`}>সব অনুমোদিত সদস্যকে নোটিশ বার্তা ({bnNumber(approved.length)})</button>
-        {people.map((m) => (
-          <button key={m.id} type="button" onClick={() => setSelected(m.id)} className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-left text-sm ${selected === m.id ? "bg-primary text-white" : "bg-white text-gray-700 ring-1 ring-gray-100 hover:bg-gray-50"}`}>
-            <span className="truncate font-semibold">{m.full_name}</span>
-            {unreadFor(m.id) ? <span className="rounded-full bg-rose-500 px-1.5 text-xs text-white">{bnNumber(unreadFor(m.id))}</span> : null}
-          </button>
-        ))}
-        {!people.length ? <p className="text-sm text-gray-500">অনুমোদিত সদস্য নেই।</p> : null}
-      </div>
-      <div className="rounded-2xl border border-gray-100 bg-white p-4">
-        {!selected ? <p className="py-10 text-center text-sm text-gray-500">বাম দিক থেকে একজন সদস্য নির্বাচন করুন।</p> : (
-          <>
-            <h3 className="font-bold text-gray-800">{selected === "all-approved" ? "সব অনুমোদিত সদস্যের কাছে অভ্যন্তরীণ বার্তা" : membersById.get(selected)?.full_name}</h3>
-            {selected !== "all-approved" ? (
-              <div className="mt-3 max-h-96 space-y-2 overflow-y-auto">
-                {thread.length ? thread.map((m) => (
-                  <div key={m.id} className={`flex ${m.sender_type === "admin" ? "justify-end" : "justify-start"}`}>
-                    <div className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm ${m.sender_type === "admin" ? "bg-primary text-white" : "bg-gray-100 text-gray-800"} ${m.important ? "ring-2 ring-amber-400" : ""}`}>
-                      <p className="text-[11px] opacity-80">{m.sender_type === "admin" ? "অ্যাডমিন" : "সদস্য"} · {formatDate(m.created_at, true)}{m.read_at && m.sender_type === "admin" ? " · পড়েছেন" : ""}</p>
-                      {m.subject ? <p className="font-semibold">{m.subject}</p> : null}
-                      <p className="whitespace-pre-line">{m.body}</p>
-                    </div>
-                  </div>
-                )) : <p className="py-4 text-center text-sm text-gray-500">এখনও কোনো বার্তা নেই।</p>}
-              </div>
-            ) : null}
-            <form className="mt-4 space-y-2 border-t border-gray-100 pt-3" onSubmit={async (e) => { e.preventDefault(); if (await act({ op: "message-send", memberId: selected, ...form })) setForm({ subject: "", body: "", important: false }); }}>
-              <input value={form.subject} onChange={(e) => setForm({ ...form, subject: e.target.value })} placeholder="বিষয় (ঐচ্ছিক)" className={`${inputClass} mt-0`} aria-label="বিষয়" />
-              <textarea rows="3" value={form.body} onChange={(e) => setForm({ ...form, body: e.target.value })} required placeholder="বার্তা" className={inputClass} aria-label="বার্তা" />
-              <div className="flex items-center justify-between">
-                <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.important} onChange={(e) => setForm({ ...form, important: e.target.checked })} className="checkbox checkbox-sm checkbox-primary" /> গুরুত্বপূর্ণ</label>
-                <button type="submit" disabled={busy} className={primaryButton}>পাঠান</button>
-              </div>
-            </form>
-          </>
-        )}
-      </div>
-    </div>
-  );
 }
 
 function Finance({ data, act, busy, adminEmail }) {
@@ -674,6 +420,9 @@ const ACTION_LABELS = {
   "task.created": "কাজ নির্ধারণ", "task.deleted": "কাজ মুছে ফেলা", "task.accepted": "কাজ গ্রহণ", "task.progress_updated": "অগ্রগতি জানানো", "task.completion_submitted": "সম্পন্নের রিপোর্ট",
   "task.review_complete": "কাজ সম্পন্ন অনুমোদন", "task.review_return": "কাজ ফেরত", "task.review_comment": "কাজে মন্তব্য",
   "report.submitted": "রিপোর্ট জমা", "report.reviewed": "রিপোর্ট পর্যালোচনা", "message.sent_to_admin": "অ্যাডমিনকে বার্তা", "message.sent_to_members": "সদস্যদের বার্তা",
+  "member.status_active": "অ্যাকাউন্ট সক্রিয়", "member.status_inactive": "অ্যাকাউন্ট নিষ্ক্রিয়", "member.status_suspended": "অ্যাকাউন্ট স্থগিত",
+  "member.first_login": "প্রথম লগইন (অস্থায়ী পাসওয়ার্ড)", "member.first_password_set": "নিজের পাসওয়ার্ড তৈরি", "member.login_failed": "ব্যর্থ লগইন", "member.locked": "অ্যাকাউন্ট সাময়িক লক", "member.temp_password_issued": "অস্থায়ী পাসওয়ার্ড দেওয়া",
+  "task.declined": "কাজ প্রত্যাখ্যান", "message.reminder_sent": "রিমাইন্ডার পাঠানো", "message.suggestion_sent": "পরামর্শ পাঠানো", "message.complaint_sent": "অভিযোগ পাঠানো",
   "finance.request_created": "আর্থিক প্রস্তাব", "finance.approve": "আর্থিক অনুমোদন", "finance.reject": "আর্থিক প্রস্তাব বাতিল", "config.updated": "সেটিংস পরিবর্তন",
 };
 
@@ -704,25 +453,39 @@ function Audit({ data }) {
   );
 }
 
-function Settings({ data, act, busy }) {
-  const [requireCode, setRequireCode] = useState(Boolean(data.config?.requireActivationCode));
+function LoginLog({ data, membersById }) {
+  const [filter, setFilter] = useState("all");
+  const rows = data.loginHistory.filter((r) => filter === "all" || (filter === "ok" ? r.success : !r.success));
   return (
-    <div className="max-w-2xl space-y-4">
-      <label className="flex items-start gap-3 rounded-2xl border border-gray-100 bg-white p-4">
-        <input type="checkbox" checked={requireCode} onChange={(e) => setRequireCode(e.target.checked)} className="checkbox checkbox-primary mt-0.5" />
-        <span>
-          <span className="font-bold text-gray-800">প্রথমবার যাচাইয়ে অ্যাক্টিভেশন কোড বাধ্যতামূলক</span>
-          <span className="mt-1 block text-sm text-gray-600">চালু থাকলে অ্যাডমিনের দেওয়া একবার ব্যবহারযোগ্য কোড ছাড়া কেউ পাসওয়ার্ড তৈরি করতে পারবেন না। বন্ধ থাকলে কোড ছাড়াও আবেদন করা যাবে, তবে অ্যাডমিনকে সরাসরি পরিচয় নিশ্চিত করে অনুমোদন দিতে হবে। দুই ক্ষেত্রেই অ্যাডমিন অনুমোদন লাগবে।</span>
-        </span>
-      </label>
-      <button type="button" disabled={busy} onClick={() => act({ op: "config-save", requireActivationCode: requireCode })} className={primaryButton}>সংরক্ষণ</button>
-      <div className="rounded-2xl bg-gray-50 p-4 text-sm text-gray-600">
-        <p className="font-bold text-gray-800">নিরাপত্তা সংক্ষেপ</p>
-        <ul className="mt-2 list-disc space-y-1 pl-5">
-          <li>পাসওয়ার্ড scrypt দিয়ে hash করে সংরক্ষিত; কোড শুধু hash আকারে থাকে।</li>
-          <li>পরিচয় যাচাইয়ে ৫ বার ভুল হলে ৩০ মিনিট লক; লগইনে রেট লিমিট।</li>
-          <li>সব তথ্য শুধু সার্ভার API দিয়ে পড়া-লেখা হয়; ব্রাউজার থেকে সরাসরি ডাটাবেজে প্রবেশ বন্ধ (RLS)।</li>
-          <li>কোনো SMS বা পেইড সেবা ব্যবহার হয় না।</li>
+    <div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm text-gray-600">সর্বশেষ ৫০০টি লগইন চেষ্টা। IP ঠিকানা এক-মুখী hash হিসেবে রাখা হয়।</p>
+        <select value={filter} onChange={(e) => setFilter(e.target.value)} className="select select-bordered select-sm" aria-label="ফলাফল অনুযায়ী">
+          <option value="all">সব</option><option value="ok">সফল</option><option value="fail">ব্যর্থ</option>
+        </select>
+      </div>
+      <ul className="mt-3 divide-y divide-gray-100 rounded-2xl border border-gray-100 bg-white px-4">
+        {rows.map((r) => <LoginRow key={r.id} row={r} name={membersById.get(r.member_id)?.full_name || (r.username ? `@${r.username}` : "অজানা")} />)}
+        {!rows.length ? <li className="py-6 text-center text-sm text-gray-500">কোনো লগইন রেকর্ড নেই।</li> : null}
+      </ul>
+    </div>
+  );
+}
+
+function Security() {
+  return (
+    <div className="max-w-3xl space-y-4">
+      <div className="rounded-2xl bg-gray-50 p-5 text-sm text-gray-700">
+        <p className="font-bold text-gray-800">নিরাপত্তা ব্যবস্থা</p>
+        <ul className="mt-3 list-disc space-y-1.5 pl-5">
+          <li>নির্বাহী সদস্যের অ্যাকাউন্ট শুধু অ্যাডমিন তৈরি করতে পারেন; নিজে থেকে নিবন্ধনের কোনো পথ নেই।</li>
+          <li>পাসওয়ার্ড scrypt দিয়ে hash করে রাখা হয়; ডাটাবেজে কখনো সাধারণ লেখা হিসেবে থাকে না। অস্থায়ী পাসওয়ার্ড শুধু তৈরির মুহূর্তে একবার অ্যাডমিনকে দেখানো হয়।</li>
+          <li>অস্থায়ী পাসওয়ার্ডের মেয়াদ ৭ দিন; প্রথম লগইনে নতুন পাসওয়ার্ড তৈরি না করলে ড্যাশবোর্ডে ঢোকা যায় না।</li>
+          <li>৫ বার ভুল পাসওয়ার্ডে অ্যাকাউন্ট ৩০ মিনিট লক; প্রতিটি IP ও Username-এ রেট লিমিট।</li>
+          <li>পাসওয়ার্ড রিসেট, নিষ্ক্রিয় বা স্থগিত করলে সদস্য সব ডিভাইস থেকে সঙ্গে সঙ্গে লগআউট হন।</li>
+          <li>সব তথ্য শুধু সার্ভার API দিয়ে পড়া-লেখা হয়; ব্রাউজার থেকে সরাসরি ডাটাবেজে প্রবেশ RLS দিয়ে বন্ধ। সদস্য শুধু নিজের তথ্য দেখতে পারেন।</li>
+          <li>গুরুত্বপূর্ণ সব কাজ অডিট লগে থাকে, যা ডাটাবেজ স্তরে পরিবর্তন বা মুছে ফেলা যায় না।</li>
+          <li>কোনো SMS OTP বা পেইড SMS সেবা ব্যবহার হয় না। সাধারণ ব্যবহারকারীদের Google লগইন আলাদা ও অপরিবর্তিত।</li>
         </ul>
       </div>
     </div>
