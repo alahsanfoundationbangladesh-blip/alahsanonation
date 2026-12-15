@@ -17,6 +17,9 @@ import PrivateRoute from "./PrivateRoute";
 import AdminRoute from "./AdminRoute";
 import AdminSettings from "../Pages/AdminSettings";
 import DonateMoney from "../Pages/DonateMoney";
+import ExecutiveMembers from "../Pages/ExecutiveMembers";
+import ExecutiveLogin from "../Pages/ExecutiveLogin";
+import ExecutiveDashboard from "../Pages/ExecutiveDashboard";
 
 const router = createBrowserRouter(
   [
@@ -64,6 +67,18 @@ const router = createBrowserRouter(
         {
           path: "about",
           element: <AboutUs />,
+        },
+        {
+          path: "executive-members",
+          element: <ExecutiveMembers />,
+        },
+        {
+          path: "executive-members/login",
+          element: <ExecutiveLogin />,
+        },
+        {
+          path: "executive-members/dashboard",
+          element: <ExecutiveDashboard />,
         },
         {
           path: "contact",
